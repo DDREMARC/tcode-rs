@@ -1,5 +1,8 @@
 mod app;
+mod clipboard;
+mod editor;
 mod explorer;
+mod runner;
 mod term;
 
 use std::path::PathBuf;
