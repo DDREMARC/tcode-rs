@@ -43,6 +43,7 @@ pub struct Term {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     size: (u16, u16),
+    pid: Option<u32>,
 }
 
 fn nz(n: u16) -> NonZeroU16 {
@@ -62,6 +63,7 @@ impl Term {
         cmd.env("COLORTERM", "truecolor");
         cmd.cwd(cwd);
         let mut child = pair.slave.spawn_command(cmd)?;
+        let pid = child.process_id();
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
@@ -85,6 +87,7 @@ impl Term {
             master: pair.master,
             writer,
             size: (rows, cols),
+            pid,
         })
     }
 
@@ -119,6 +122,27 @@ impl Term {
         let screen = self.parser.screen_mut();
         let cur = screen.scrollback() as i32;
         screen.set_scrollback((cur + delta).max(0) as usize);
+    }
+
+    #[cfg(unix)]
+    pub fn busy(&self) -> bool {
+        match (self.master.process_group_leader(), self.pid) {
+            (Some(leader), Some(pid)) => i64::from(leader) != i64::from(pid),
+            _ => false,
+        }
+    }
+
+    #[cfg(not(unix))]
+    pub fn busy(&self) -> bool {
+        false
+    }
+
+    pub fn run(&mut self, command: &str) {
+        self.parser.screen_mut().set_scrollback(0);
+        let mut out = vec![0x15];
+        out.extend_from_slice(command.as_bytes());
+        out.push(b'\r');
+        self.send(&out);
     }
 
     pub fn alternate(&self) -> bool {

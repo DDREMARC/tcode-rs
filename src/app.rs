@@ -11,8 +11,10 @@ use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::Line;
 use ratatui::{DefaultTerminal, Frame};
 
+use crate::clipboard::Clipboard;
 use crate::editor::Editors;
 use crate::explorer::{Action, Explorer};
+use crate::runner;
 use crate::term::Term;
 use crate::Msg;
 
@@ -47,6 +49,7 @@ pub struct App {
     term: Term,
     explorer: Explorer,
     editors: Editors,
+    clipboard: Clipboard,
     quit_armed: bool,
     show_explorer: bool,
     focus: Focus,
@@ -73,6 +76,7 @@ impl App {
             term,
             explorer: Explorer::new(root),
             editors: Editors::new(),
+            clipboard: Clipboard::new(),
             quit_armed: false,
             show_explorer: true,
             focus: Focus::Explorer,
@@ -134,7 +138,7 @@ impl App {
 
         let mut title = vec![
             " TCode ".bold().fg(Color::Black).bg(Color::Cyan),
-            "  F2 archivos · F3 editor · F4 terminal · Ctrl+B ocultar · Ctrl+Q salir".fg(Color::DarkGray),
+            "  F2 archivos · F3 editor · F4 terminal · F7 ejecutar · Ctrl+B ocultar · Ctrl+Q salir".fg(Color::DarkGray),
         ];
         if !self.status.is_empty() {
             title.push(format!("  {}", self.status).fg(Color::Yellow));
@@ -240,6 +244,45 @@ impl App {
         }
     }
 
+    fn run_file(&mut self) {
+        let root = self.explorer.root().to_path_buf();
+        let Some(editor) = self.editors.active_mut() else {
+            self.status = "Abre un archivo para ejecutarlo".into();
+            return;
+        };
+        let path = editor.path().to_path_buf();
+        let Some(command) = runner::command_for(&path, &root) else {
+            let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy()));
+            self.status = format!("No sé cómo ejecutar {}", ext.unwrap_or_else(|| editor.name().to_string()));
+            return;
+        };
+        if editor.modified() {
+            if let Err(e) = editor.save() {
+                self.status = format!("Error al guardar: {e}");
+                return;
+            }
+        }
+        if self.term.busy() {
+            self.status = "La terminal está ocupada con otro programa".into();
+            return;
+        }
+        self.term.run(&command);
+    }
+
+    fn copy(&mut self, cut: bool) {
+        let Some(editor) = self.editors.active_mut() else { return };
+        let text = if cut { editor.cut_selection() } else { editor.selected_text() };
+        if let Some(text) = text {
+            self.clipboard.copy(&text);
+        }
+    }
+
+    fn paste_clipboard(&mut self) {
+        if let Some(text) = self.clipboard.paste() {
+            self.on_paste(&text);
+        }
+    }
+
     fn request_quit(&mut self) -> Flow {
         if self.editors.any_modified() && !self.quit_armed {
             self.quit_armed = true;
@@ -271,6 +314,10 @@ impl App {
             }
             KeyCode::Char('s') if ctrl && in_editor => self.save(),
             KeyCode::Char('w') if ctrl && in_editor => self.close_tab(),
+            KeyCode::F(7) => self.run_file(),
+            KeyCode::Char('c') if ctrl && in_editor => self.copy(false),
+            KeyCode::Char('x') if ctrl && in_editor => self.copy(true),
+            KeyCode::Char('v') if ctrl && self.focus != Focus::Explorer => self.paste_clipboard(),
             _ if self.focus == Focus::Explorer => {
                 let action = self.explorer.key(k);
                 self.on_action(action);

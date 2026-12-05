@@ -295,12 +295,10 @@ impl Editor {
         out
     }
 
-    #[allow(dead_code)]
     pub fn selected_text(&self) -> Option<String> {
         self.selection().map(|(a, b)| self.text_in(a, b))
     }
 
-    #[allow(dead_code)]
     pub fn cut_selection(&mut self) -> Option<String> {
         let (a, b) = self.selection()?;
         let text = self.text_in(a, b);
