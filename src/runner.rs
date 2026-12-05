@@ -205,7 +205,7 @@ fn fnv1a(bytes: &[u8]) -> u32 {
     })
 }
 
-fn quote_str(text: &str) -> String {
+pub fn quote_str(text: &str) -> String {
     let safe = !text.is_empty()
         && text
             .chars()

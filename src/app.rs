@@ -14,6 +14,7 @@ use ratatui::{DefaultTerminal, Frame};
 use crate::clipboard::Clipboard;
 use crate::editor::Editors;
 use crate::explorer::{Action, Explorer};
+use crate::projects::{Outcome, Places, ProjectStore, ProjectsScreen};
 use crate::runner;
 use crate::term::Term;
 use crate::Msg;
@@ -37,6 +38,7 @@ enum Flow {
 #[derive(Default, Clone, Copy)]
 struct Areas {
     bar: Rect,
+    body: Rect,
     explorer: Rect,
     separator: Rect,
     tabs: Rect,
@@ -49,6 +51,9 @@ pub struct App {
     term: Term,
     explorer: Explorer,
     editors: Editors,
+    projects: ProjectsScreen,
+    project: Option<PathBuf>,
+    open_armed: Option<PathBuf>,
     clipboard: Clipboard,
     quit_armed: bool,
     show_explorer: bool,
@@ -60,8 +65,18 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(terminal: &DefaultTerminal, root: PathBuf) -> Result<Self> {
+    pub fn new(terminal: &DefaultTerminal, project: Option<PathBuf>) -> Result<Self> {
+        let root = match &project {
+            Some(p) => p.clone(),
+            None => std::env::current_dir()?,
+        };
         let (tx, rx) = mpsc::channel();
+        let places = Places::detect();
+        let store = ProjectStore::at_default(places.home());
+        let mut projects = ProjectsScreen::new(places, store, tx.clone());
+        if project.is_none() {
+            projects.show();
+        }
         let size = terminal.size()?;
         let areas = Self::layout(Rect::new(0, 0, size.width, size.height), true, false);
         let term = Term::spawn(areas.term.height, areas.term.width, &root, tx.clone())?;
@@ -76,6 +91,9 @@ impl App {
             term,
             explorer: Explorer::new(root),
             editors: Editors::new(),
+            projects,
+            project,
+            open_armed: None,
             clipboard: Clipboard::new(),
             quit_armed: false,
             show_explorer: true,
@@ -106,7 +124,7 @@ impl App {
 
     fn layout(full: Rect, show_explorer: bool, has_editor: bool) -> Areas {
         let [bar, body] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(full);
-        let mut areas = Areas { bar, term: body, ..Default::default() };
+        let mut areas = Areas { bar, body, term: body, ..Default::default() };
         if show_explorer && body.width >= EXPLORER_WIDTH + 20 {
             let [explorer, separator, right] = Layout::horizontal([
                 Constraint::Length(EXPLORER_WIDTH),
@@ -114,7 +132,7 @@ impl App {
                 Constraint::Fill(1),
             ])
             .areas(body);
-            areas = Areas { bar, explorer, separator, term: right, ..Default::default() };
+            areas = Areas { bar, body, explorer, separator, term: right, ..Default::default() };
         }
         if has_editor && areas.term.height >= MIN_SPLIT_ROWS {
             let right = areas.term;
@@ -136,15 +154,26 @@ impl App {
         let a = self.areas;
         self.term.resize(a.term.height, a.term.width);
 
-        let mut title = vec![
-            " TCode ".bold().fg(Color::Black).bg(Color::Cyan),
-            "  F2 archivos · F3 editor · F4 terminal · F7 ejecutar · Ctrl+B ocultar · Ctrl+Q salir".fg(Color::DarkGray),
-        ];
-        if !self.status.is_empty() {
+        let mut title = vec![" TCode ".bold().fg(Color::Black).bg(Color::Cyan)];
+        if let Some(name) = self.project.as_ref().and_then(|p| p.file_name()) {
+            title.push(format!(" {} ", name.to_string_lossy()).bold().fg(Color::Cyan));
+        }
+        if self.status.is_empty() {
+            title.push(
+                "  F2 archivos · F3 editor · F4 terminal · F6 proyectos · F7 ejecutar · Ctrl+B ocultar · Ctrl+Q salir"
+                    .fg(Color::DarkGray),
+            );
+        } else {
             title.push(format!("  {}", self.status).fg(Color::Yellow));
         }
         f.render_widget(Line::from(title).style(Style::default().bg(Color::Black)), a.bar);
 
+        if self.projects.visible() {
+            if let Some(pos) = self.projects.render(a.body, f.buffer_mut()) {
+                f.set_cursor_position(pos);
+            }
+            return;
+        }
         if !a.explorer.is_empty() {
             self.explorer.render(a.explorer, f.buffer_mut(), self.focus == Focus::Explorer);
             let sep = Style::default().fg(Color::Indexed(238)).bg(Color::Indexed(234));
@@ -184,6 +213,8 @@ impl App {
         match msg {
             Msg::Exit => return Flow::Quit,
             Msg::Pty(bytes) => self.term.feed(&bytes),
+            Msg::Account(user) => self.projects.set_user(user),
+            Msg::Repos(result) => self.projects.set_repos(result),
             Msg::Input(Event::Key(k)) if k.kind != KeyEventKind::Release => return self.on_key(k),
             Msg::Input(Event::Paste(s)) => self.on_paste(&s),
             Msg::Input(Event::Mouse(m)) => self.on_mouse(m),
@@ -203,10 +234,95 @@ impl App {
     }
 
     fn on_paste(&mut self, text: &str) {
+        if self.projects.visible() {
+            self.projects.paste(text);
+            return;
+        }
         match self.editors.active_mut() {
             Some(editor) if self.focus == Focus::Editor => editor.insert_text(text),
             _ => self.term.paste(text),
         }
+    }
+
+    fn toggle_projects(&mut self) {
+        if self.projects.visible() {
+            self.close_projects();
+        } else {
+            self.projects.show();
+        }
+    }
+
+    fn close_projects(&mut self) {
+        if self.project.is_some() {
+            self.projects.hide();
+        } else {
+            self.status = "Elige un proyecto para continuar".into();
+        }
+    }
+
+    fn apply(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::None => {}
+            Outcome::Close => self.close_projects(),
+            Outcome::Status(text) => self.status = text,
+            Outcome::Open(path) => self.open_project(path),
+            Outcome::Run { command, note } => self.run_in_terminal(&command, note),
+        }
+    }
+
+    fn run_in_terminal(&mut self, command: &str, note: String) {
+        if self.term.busy() {
+            self.status = "La terminal está ocupada con otro programa".into();
+            return;
+        }
+        self.term.run(command);
+        self.projects.hide();
+        self.set_focus(Focus::Terminal);
+        self.status = note;
+    }
+
+    fn open_project(&mut self, path: PathBuf) {
+        if self.editors.any_modified() && self.open_armed.as_ref() != Some(&path) {
+            self.status = "Hay cambios sin guardar: repite la acción para abrir el proyecto y descartarlos".into();
+            self.open_armed = Some(path);
+            return;
+        }
+        self.open_armed = None;
+        let root = path.canonicalize().unwrap_or(path);
+        let _ = self.projects.remember(&root);
+        self.enter_folder(&root);
+        self.explorer = Explorer::new(root.clone());
+        self.editors = Editors::new();
+        self.project = Some(root);
+        self.projects.hide();
+        self.show_explorer = true;
+        self.focus = Focus::Explorer;
+    }
+
+    fn enter_folder(&mut self, root: &std::path::Path) {
+        if self.term.busy() {
+            self.status = "La terminal está ocupada: no se cambió su carpeta".into();
+            return;
+        }
+        self.term.run(&format!("cd -- {}", runner::quote_str(&root.to_string_lossy())));
+    }
+
+    fn on_projects_key(&mut self, k: KeyEvent) -> Flow {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        match k.code {
+            KeyCode::Char('q') if ctrl => return self.request_quit(),
+            KeyCode::F(6) => self.close_projects(),
+            KeyCode::Char('v') if ctrl => {
+                if let Some(text) = self.clipboard.paste() {
+                    self.projects.paste(&text);
+                }
+            }
+            _ => {
+                let outcome = self.projects.key(k);
+                self.apply(outcome);
+            }
+        }
+        Flow::Continue
     }
 
     fn on_action(&mut self, action: Action) {
@@ -302,12 +418,19 @@ impl App {
         if !(ctrl && k.code == KeyCode::Char('q')) {
             self.quit_armed = false;
         }
+        if !(self.projects.visible() && k.code == KeyCode::Enter) {
+            self.open_armed = None;
+        }
         self.status.clear();
+        if self.projects.visible() {
+            return self.on_projects_key(k);
+        }
         match k.code {
             KeyCode::Char('q') if ctrl => return self.request_quit(),
             KeyCode::F(2) => self.set_focus(Focus::Explorer),
             KeyCode::F(3) => self.focus_editor(),
             KeyCode::F(4) => self.set_focus(Focus::Terminal),
+            KeyCode::F(6) => self.toggle_projects(),
             KeyCode::Char('b') if ctrl => {
                 self.show_explorer = !self.show_explorer;
                 self.set_focus(if self.show_explorer { Focus::Explorer } else { Focus::Terminal });
@@ -335,6 +458,11 @@ impl App {
     }
 
     fn on_mouse(&mut self, m: MouseEvent) {
+        if self.projects.visible() {
+            let outcome = self.projects.mouse(m);
+            self.apply(outcome);
+            return;
+        }
         let pos = Position::new(m.column, m.row);
         let in_explorer = self.areas.explorer.contains(pos);
         let in_term = self.areas.term.contains(pos);

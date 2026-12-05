@@ -2,6 +2,7 @@ mod app;
 mod clipboard;
 mod editor;
 mod explorer;
+mod projects;
 mod runner;
 mod term;
 
@@ -17,16 +18,14 @@ pub enum Msg {
     Pty(Vec<u8>),
     Input(Event),
     Exit,
+    Account(Option<String>),
+    Repos(Result<Vec<projects::Repo>, String>),
 }
 
-fn root_from_args() -> Result<PathBuf> {
-    let arg = std::env::args_os().nth(1).map(PathBuf::from);
-    let path = match arg {
-        Some(p) => p,
-        None => std::env::current_dir()?,
-    };
+fn root_from_args() -> Result<Option<PathBuf>> {
+    let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else { return Ok(None) };
     let Ok(path) = path.canonicalize() else { bail!("tcode: no existe {}", path.display()) };
-    Ok(if path.is_file() { path.parent().unwrap_or(&path).to_path_buf() } else { path })
+    Ok(Some(if path.is_file() { path.parent().unwrap_or(&path).to_path_buf() } else { path }))
 }
 
 fn main() -> Result<()> {
