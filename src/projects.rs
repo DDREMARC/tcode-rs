@@ -6,18 +6,17 @@ use std::sync::mpsc::Sender;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
 use crate::runner::quote_str;
+use crate::theme::Theme;
 use crate::Msg;
 
 const MAX_RECENT: usize = 12;
 const MAX_DEPTH: usize = 32;
 const LOGIN_COMMAND: &str = "gh auth login --hostname github.com --git-protocol https --web && gh auth setup-git && echo && echo '✔ Sesión iniciada. Vuelve con F6.'";
 const LOGOUT_COMMAND: &str = "gh auth logout --hostname github.com";
-const BG: Color = Color::Indexed(234);
-const SELECTED_BG: Color = Color::Indexed(24);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Json {
@@ -214,6 +213,13 @@ impl Json {
         }
     }
 
+    pub fn as_u16(&self) -> Option<u16> {
+        match self {
+            Json::Num(n) => n.parse::<f64>().ok().filter(|v| (0.0..=65535.0).contains(v)).map(|v| v as u16),
+            _ => None,
+        }
+    }
+
     pub fn as_array(&self) -> Option<&[Json]> {
         match self {
             Json::Arr(items) => Some(items),
@@ -284,6 +290,7 @@ impl Json {
     }
 }
 
+#[derive(Clone)]
 pub struct ProjectStore {
     file: PathBuf,
 }
@@ -346,6 +353,33 @@ impl ProjectStore {
             Some(entry) => entry.1 = value,
             None => items.push(("recent".to_string(), value)),
         }
+        self.save(&Json::Obj(items).render())
+    }
+
+    pub fn ui(&self) -> Option<Json> {
+        self.load().into_iter().find(|(k, _)| k == "ui").map(|(_, v)| v)
+    }
+
+    pub fn set_ui(&self, fields: Vec<(String, Json)>) -> io::Result<()> {
+        let mut items = self.load();
+        let at = match items.iter().position(|(k, _)| k == "ui") {
+            Some(i) => i,
+            None => {
+                items.push(("ui".to_string(), Json::Obj(Vec::new())));
+                items.len() - 1
+            }
+        };
+        let mut ui = match std::mem::replace(&mut items[at].1, Json::Null) {
+            Json::Obj(existing) => existing,
+            _ => Vec::new(),
+        };
+        for (key, value) in fields {
+            match ui.iter_mut().find(|(k, _)| *k == key) {
+                Some(entry) => entry.1 = value,
+                None => ui.push((key, value)),
+            }
+        }
+        items[at].1 = Json::Obj(ui);
         self.save(&Json::Obj(items).render())
     }
 
@@ -693,28 +727,28 @@ impl RepoPicker {
         }
     }
 
-    fn render(&mut self, area: Rect, buf: &mut Buffer) {
+    fn render(&mut self, area: Rect, buf: &mut Buffer, theme: &Theme) {
         let count = self.matches().len();
         self.list.set_height(area.height as usize, count);
         let matches = self.matches();
         let message = match &self.load {
-            Load::Loading => Some(("Cargando repositorios de GitHub…", Color::DarkGray)),
-            Load::Failed(e) => Some((e.as_str(), Color::Red)),
-            Load::Ready(_) if count == 0 => Some(("Sin resultados", Color::DarkGray)),
+            Load::Loading => Some(("Cargando repositorios de GitHub…", theme.dim)),
+            Load::Failed(e) => Some((e.as_str(), theme.failed)),
+            Load::Ready(_) if count == 0 => Some(("Sin resultados", theme.dim)),
             Load::Ready(_) => None,
         };
         if let Some((text, color)) = message {
-            buf.set_stringn(area.x + 2, area.y, text, area.width.saturating_sub(2) as usize, Style::default().fg(color).bg(BG));
+            buf.set_stringn(area.x + 2, area.y, text, area.width.saturating_sub(2) as usize, Style::default().fg(color));
             return;
         }
         for (i, repo) in matches.iter().enumerate().skip(self.list.offset).take(area.height as usize) {
             let y = area.y + (i - self.list.offset) as u16;
-            let mut name_style = Style::default().fg(Color::White).bg(BG).add_modifier(Modifier::BOLD);
-            let mut desc_style = Style::default().fg(Color::DarkGray).bg(BG);
+            let mut name_style = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
+            let mut desc_style = Style::default().fg(theme.dim);
             if i == self.list.selected {
-                name_style = name_style.bg(SELECTED_BG);
-                desc_style = desc_style.bg(SELECTED_BG);
-                buf.set_style(Rect::new(area.x, y, area.width, 1), Style::default().bg(SELECTED_BG));
+                name_style = name_style.bg(theme.row_focus);
+                desc_style = desc_style.bg(theme.row_focus);
+                buf.set_style(Rect::new(area.x, y, area.width, 1), Style::default().bg(theme.row_focus));
             }
             let width = area.width as usize;
             let (x, _) = buf.set_stringn(area.x + 2, y, &repo.full_name, width.saturating_sub(2), name_style);
@@ -1022,22 +1056,22 @@ impl ProjectsScreen {
         }
     }
 
-    pub fn render(&mut self, area: Rect, buf: &mut Buffer) -> Option<(u16, u16)> {
-        buf.set_style(area, Style::default().bg(BG));
+    pub fn render(&mut self, area: Rect, buf: &mut Buffer, theme: &Theme) -> Option<(u16, u16)> {
         let width = area.width as usize;
         let text = |buf: &mut Buffer, x: u16, y: u16, s: &str, style: Style| {
             buf.set_stringn(x, y, s, (area.right().saturating_sub(x)) as usize, style).0
         };
-        let base = Style::default().fg(Color::Gray).bg(BG);
-        let dim = Style::default().fg(Color::DarkGray).bg(BG);
-        let title = Style::default().fg(Color::Cyan).bg(BG).add_modifier(Modifier::BOLD);
+        let base = Style::default().fg(theme.text);
+        let dim = Style::default().fg(theme.dim);
+        let title = Style::default().fg(theme.main).add_modifier(Modifier::BOLD);
+        let prompt = Style::default().fg(theme.text).bg(theme.row_idle);
         let x = text(buf, area.x + 1, area.y, "Proyectos", title);
         let account = match (&self.user, self.checked) {
-            (Some(user), _) => (format!("   ● GitHub: {user}"), Color::Green),
-            (None, true) => ("   ○ GitHub: sin sesión".to_string(), Color::DarkGray),
-            (None, false) => ("   … GitHub: comprobando".to_string(), Color::DarkGray),
+            (Some(user), _) => (format!("   ● GitHub: {user}"), theme.done),
+            (None, true) => ("   ○ GitHub: sin sesión".to_string(), theme.dim),
+            (None, false) => ("   … GitHub: comprobando".to_string(), theme.dim),
         };
-        text(buf, x, area.y, &account.0, Style::default().fg(account.1).bg(BG));
+        text(buf, x, area.y, &account.0, Style::default().fg(account.1));
 
         let mut cursor = None;
         let mut top = area.y + 2;
@@ -1050,7 +1084,6 @@ impl ProjectsScreen {
                     PromptKind::Clone => "Clonar (URL de git o dueño/repo de GitHub)",
                 };
                 text(buf, area.x + 1, area.y + 2, label, dim);
-                let prompt = Style::default().fg(Color::White).bg(Color::Indexed(236));
                 buf.set_style(Rect::new(area.x + 1, area.y + 3, area.width.saturating_sub(2), 1), prompt);
                 text(buf, area.x + 2, area.y + 3, input.text(), prompt);
                 let col = area.x + 2 + input.cursor_column() as u16;
@@ -1062,7 +1095,6 @@ impl ProjectsScreen {
             }
             Mode::Repos(picker) => {
                 text(buf, area.x + 1, area.y + 2, "Mis repos de GitHub · escribe para filtrar", dim);
-                let prompt = Style::default().fg(Color::White).bg(Color::Indexed(236));
                 buf.set_style(Rect::new(area.x + 1, area.y + 3, area.width.saturating_sub(2), 1), prompt);
                 text(buf, area.x + 2, area.y + 3, picker.filter.text(), prompt);
                 let col = area.x + 2 + picker.filter.cursor_column() as u16;
@@ -1079,7 +1111,7 @@ impl ProjectsScreen {
         self.list_area = Rect::new(area.x, top, area.width, rows);
         let list_area = self.list_area;
         if let Mode::Repos(picker) = &mut self.mode {
-            picker.render(list_area, buf);
+            picker.render(list_area, buf, theme);
             return cursor;
         }
         let selecting = matches!(self.mode, Mode::List);
@@ -1089,9 +1121,9 @@ impl ProjectsScreen {
             let mut style = base;
             let mut muted = dim;
             if selecting && i == self.list.selected {
-                style = style.fg(Color::White).bg(SELECTED_BG);
-                muted = muted.bg(SELECTED_BG);
-                buf.set_style(Rect::new(area.x, y, area.width, 1), Style::default().bg(SELECTED_BG));
+                style = style.fg(theme.text).bg(theme.row_focus);
+                muted = muted.bg(theme.row_focus);
+                buf.set_style(Rect::new(area.x, y, area.width, 1), Style::default().bg(theme.row_focus));
             }
             match entry {
                 Entry::Header(name) => {
@@ -1115,7 +1147,7 @@ impl ProjectsScreen {
                 }
                 Entry::Project(path) => {
                     let git = path.join(".git").exists();
-                    let icon_style = if git { style.fg(Color::Indexed(208)) } else { muted };
+                    let icon_style = if git { style.fg(theme.main) } else { muted };
                     text(buf, area.x + 2, y, if git { "⎇" } else { "▢" }, icon_style);
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let x = text(buf, area.x + 4, y, &name, style.add_modifier(Modifier::BOLD));
@@ -1246,6 +1278,32 @@ mod tests {
         let json = Json::parse(&std::fs::read_to_string(&store.file).unwrap()).unwrap();
         assert_eq!(json.get("theme").and_then(Json::as_str), Some("x"));
         assert_eq!(json.get("n"), Some(&Json::Num("3".to_string())));
+    }
+
+    #[test]
+    fn ui_prefs_keep_recent_and_unknown_keys() {
+        let tmp = TempDir::new();
+        let store = tmp.store();
+        std::fs::create_dir_all(tmp.0.join("cfg").join("tcode")).unwrap();
+        std::fs::write(&store.file, "{\"extra\": 1, \"ui\": {\"otra\": true, \"theme\": \"mono\"}}").unwrap();
+        let a = tmp.dir("a");
+        store.add_recent(&a).unwrap();
+        store.set_ui(vec![("theme".to_string(), Json::Str("retro".to_string()))]).unwrap();
+        let json = Json::parse(&std::fs::read_to_string(&store.file).unwrap()).unwrap();
+        assert_eq!(json.get("extra"), Some(&Json::Num("1".to_string())));
+        assert_eq!(store.recent(), vec![a]);
+        let ui = store.ui().unwrap();
+        assert_eq!(ui.get("theme").and_then(Json::as_str), Some("retro"));
+        assert_eq!(ui.get("otra"), Some(&Json::Bool(true)));
+    }
+
+    #[test]
+    fn ui_is_created_when_missing() {
+        let tmp = TempDir::new();
+        let store = tmp.store();
+        assert!(store.ui().is_none());
+        store.set_ui(vec![("split".to_string(), Json::Num("300".to_string()))]).unwrap();
+        assert_eq!(store.ui().and_then(|u| u.get("split").and_then(Json::as_u16)), Some(300));
     }
 
     #[test]

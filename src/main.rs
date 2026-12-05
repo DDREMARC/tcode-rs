@@ -2,9 +2,12 @@ mod app;
 mod clipboard;
 mod editor;
 mod explorer;
+mod layout;
+mod prefs;
 mod projects;
 mod runner;
 mod term;
+mod theme;
 
 use std::path::PathBuf;
 

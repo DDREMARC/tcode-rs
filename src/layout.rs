@@ -1,0 +1,445 @@
+use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
+
+const MIN_EXPLORER: u16 = 16;
+const MAX_EXPLORER_PERCENT: u16 = 60;
+const MIN_RIGHT_WIDTH: u16 = 20;
+const MIN_EDITOR_ROWS: u16 = 5;
+const MIN_TERM_ROWS: u16 = 4;
+const MIN_PANE_COLS: u16 = 20;
+const BORDER: u16 = 2;
+const DEFAULT_EXPLORER: u16 = 30;
+const DEFAULT_SPLIT_BOTTOM: u16 = 350;
+const DEFAULT_SPLIT_RIGHT: u16 = 500;
+const PERMILLE: u32 = 1000;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side {
+    Bottom,
+    Right,
+}
+
+impl Side {
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::Bottom => "bottom",
+            Side::Right => "right",
+        }
+    }
+
+    pub fn parse(text: &str) -> Side {
+        if text == "right" { Side::Right } else { Side::Bottom }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Side::Bottom => "abajo",
+            Side::Right => "a la derecha",
+        }
+    }
+
+    pub fn toggled(self) -> Side {
+        match self {
+            Side::Bottom => Side::Right,
+            Side::Right => Side::Bottom,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Areas {
+    pub bar: Rect,
+    pub body: Rect,
+    pub explorer: Rect,
+    pub explorer_inner: Rect,
+    pub editor: Rect,
+    pub editor_inner: Rect,
+    pub term: Rect,
+    pub term_inner: Rect,
+}
+
+impl Areas {
+    fn with_inner(mut self) -> Self {
+        self.explorer_inner = inner(self.explorer);
+        self.editor_inner = inner(self.editor);
+        self.term_inner = inner(self.term);
+        self
+    }
+}
+
+fn inner(area: Rect) -> Rect {
+    if area.is_empty() {
+        return Rect::default();
+    }
+    Rect::new(area.x + 1, area.y + 1, area.width.saturating_sub(BORDER), area.height.saturating_sub(BORDER))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Drag {
+    Explorer(u16),
+    Split(u16),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PaneEvent {
+    Ignored,
+    Moved,
+    Dropped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sizes {
+    pub explorer: u16,
+    pub split_bottom: u16,
+    pub split_right: u16,
+    pub side: Side,
+}
+
+impl Default for Sizes {
+    fn default() -> Self {
+        Self {
+            explorer: DEFAULT_EXPLORER,
+            split_bottom: DEFAULT_SPLIT_BOTTOM,
+            split_right: DEFAULT_SPLIT_RIGHT,
+            side: Side::Bottom,
+        }
+    }
+}
+
+pub struct Panes {
+    sizes: Sizes,
+    show_explorer: bool,
+    drag: Option<Drag>,
+    areas: Areas,
+    split_live: bool,
+}
+
+impl Panes {
+    pub fn new(sizes: Sizes) -> Self {
+        Self { sizes, show_explorer: true, drag: None, areas: Areas::default(), split_live: false }
+    }
+
+    pub fn sizes(&self) -> Sizes {
+        self.sizes
+    }
+
+    pub fn areas(&self) -> Areas {
+        self.areas
+    }
+
+    pub fn toggle_explorer(&mut self) -> bool {
+        self.show_explorer = !self.show_explorer;
+        self.show_explorer
+    }
+
+    pub fn show_explorer(&mut self) {
+        self.show_explorer = true;
+    }
+
+    pub fn toggle_side(&mut self) -> Side {
+        self.sizes.side = self.sizes.side.toggled();
+        self.sizes.side
+    }
+
+    pub fn explorer_limits(width: u16) -> (u16, u16) {
+        let max = (width * MAX_EXPLORER_PERCENT / 100).min(width.saturating_sub(MIN_RIGHT_WIDTH));
+        (MIN_EXPLORER.min(max), max.max(MIN_EXPLORER.min(max)))
+    }
+
+    fn split_limits(extent: u16, side: Side) -> Option<(u16, u16)> {
+        let (min_term, min_editor) = match side {
+            Side::Bottom => (MIN_TERM_ROWS + BORDER, MIN_EDITOR_ROWS + BORDER),
+            Side::Right => (MIN_PANE_COLS, MIN_PANE_COLS),
+        };
+        (extent >= min_term + min_editor).then_some((min_term, extent - min_editor))
+    }
+
+    fn split(&self) -> u16 {
+        match self.sizes.side {
+            Side::Bottom => self.sizes.split_bottom,
+            Side::Right => self.sizes.split_right,
+        }
+    }
+
+    fn set_split(&mut self, value: u16) {
+        match self.sizes.side {
+            Side::Bottom => self.sizes.split_bottom = value,
+            Side::Right => self.sizes.split_right = value,
+        }
+    }
+
+    fn effective_side(&self, right: Rect) -> Side {
+        match self.sizes.side {
+            Side::Right if right.width < MIN_PANE_COLS * 2 => Side::Bottom,
+            side => side,
+        }
+    }
+
+    pub fn layout(&mut self, full: Rect, has_editor: bool) -> Areas {
+        let [bar, body] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(full);
+        let mut areas = Areas { bar, body, term: body, ..Default::default() };
+        let mut right = body;
+        if self.show_explorer && body.width >= MIN_EXPLORER + MIN_RIGHT_WIDTH {
+            let (low, high) = Self::explorer_limits(body.width);
+            let width = self.sizes.explorer.clamp(low, high);
+            let [explorer, rest] =
+                Layout::horizontal([Constraint::Length(width), Constraint::Fill(1)]).areas(body);
+            areas.explorer = explorer;
+            right = rest;
+        }
+        areas.term = right;
+        self.split_live = false;
+        if has_editor {
+            self.split_right_side(&mut areas, right);
+        }
+        self.areas = areas.with_inner();
+        self.areas
+    }
+
+    fn split_right_side(&mut self, areas: &mut Areas, right: Rect) {
+        let side = self.effective_side(right);
+        let extent = if side == Side::Bottom { right.height } else { right.width };
+        let Some((low, high)) = Self::split_limits(extent, side) else { return };
+        let wanted = (extent as u32 * self.split() as u32 / PERMILLE) as u16;
+        let size = wanted.clamp(low, high);
+        self.split_live = true;
+        match side {
+            Side::Bottom => {
+                let [editor, term] =
+                    Layout::vertical([Constraint::Fill(1), Constraint::Length(size)]).areas(right);
+                areas.editor = editor;
+                areas.term = term;
+            }
+            Side::Right => {
+                let [editor, term] =
+                    Layout::horizontal([Constraint::Fill(1), Constraint::Length(size)]).areas(right);
+                areas.editor = editor;
+                areas.term = term;
+            }
+        }
+    }
+
+    fn stacked(&self) -> bool {
+        self.areas.editor.x == self.areas.term.x
+    }
+
+    pub fn mouse(&mut self, m: MouseEvent) -> PaneEvent {
+        let pos = Position::new(m.column, m.row);
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => match self.grab(pos) {
+                Some(drag) => {
+                    self.drag = Some(drag);
+                    PaneEvent::Moved
+                }
+                None => PaneEvent::Ignored,
+            },
+            MouseEventKind::Drag(MouseButton::Left) if self.drag.is_some() => {
+                self.follow(pos);
+                PaneEvent::Moved
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.drag.take().is_some() => PaneEvent::Dropped,
+            _ => PaneEvent::Ignored,
+        }
+    }
+
+    fn grab(&self, pos: Position) -> Option<Drag> {
+        let a = self.areas;
+        if !a.explorer.is_empty() && a.body.contains(Position::new(pos.x, pos.y)) {
+            let edge = a.explorer.right() - 1;
+            if pos.x == edge || pos.x == edge + 1 {
+                return Some(Drag::Explorer(pos.x - edge));
+            }
+        }
+        if !self.split_live {
+            return None;
+        }
+        if self.stacked() {
+            let edge = a.term.y - 1;
+            let on_edge = pos.y == edge || pos.y == edge + 1;
+            (on_edge && pos.x >= a.term.x && pos.x < a.term.right()).then(|| Drag::Split(pos.y - edge))
+        } else {
+            let edge = a.term.x - 1;
+            let on_edge = pos.x == edge || pos.x == edge + 1;
+            (on_edge && pos.y >= a.term.y && pos.y < a.term.bottom()).then(|| Drag::Split(pos.x - edge))
+        }
+    }
+
+    fn follow(&mut self, pos: Position) {
+        match self.drag {
+            Some(Drag::Explorer(delta)) => self.drag_explorer(pos.x, delta),
+            Some(Drag::Split(delta)) if self.split_live => self.drag_split(pos, delta),
+            Some(Drag::Split(_)) => {}
+            None => {}
+        }
+    }
+
+    fn drag_explorer(&mut self, column: u16, delta: u16) {
+        let body = self.areas.body;
+        let (low, high) = Self::explorer_limits(body.width);
+        let width = (column + 1).saturating_sub(delta).saturating_sub(body.x);
+        self.sizes.explorer = width.clamp(low, high);
+    }
+
+    fn drag_split(&mut self, pos: Position, delta: u16) {
+        let a = self.areas;
+        let stacked = self.stacked();
+        let (start, end, extent) = if stacked {
+            (a.editor.y, a.term.bottom(), a.editor.height + a.term.height)
+        } else {
+            (a.editor.x, a.term.right(), a.editor.width + a.term.width)
+        };
+        let side = if stacked { Side::Bottom } else { Side::Right };
+        let Some((low, high)) = Self::split_limits(extent, side) else { return };
+        let cursor = if stacked { pos.y } else { pos.x };
+        let boundary = (cursor + 1).saturating_sub(delta).max(start);
+        let size = end.saturating_sub(boundary).clamp(low, high);
+        let permille = (size as u32 * PERMILLE).div_ceil(extent as u32);
+        self.set_split(permille.min(PERMILLE) as u16);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::crossterm::event::KeyModifiers;
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE }
+    }
+
+    fn press(panes: &mut Panes, x: u16, y: u16) -> PaneEvent {
+        panes.mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, y))
+    }
+
+    fn drag(panes: &mut Panes, x: u16, y: u16) -> PaneEvent {
+        panes.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), x, y))
+    }
+
+    fn release(panes: &mut Panes, x: u16, y: u16) -> PaneEvent {
+        panes.mouse(mouse(MouseEventKind::Up(MouseButton::Left), x, y))
+    }
+
+    fn full() -> Rect {
+        Rect::new(0, 0, 120, 40)
+    }
+
+    #[test]
+    fn explorer_width_is_clamped_to_limits() {
+        let mut panes = Panes::new(Sizes { explorer: 3, ..Sizes::default() });
+        assert_eq!(panes.layout(full(), false).explorer.width, 16);
+        let mut panes = Panes::new(Sizes { explorer: 500, ..Sizes::default() });
+        assert_eq!(panes.layout(full(), false).explorer.width, 72);
+    }
+
+    #[test]
+    fn explorer_hides_when_the_window_is_narrow() {
+        let mut panes = Panes::new(Sizes::default());
+        let areas = panes.layout(Rect::new(0, 0, 30, 20), false);
+        assert!(areas.explorer.is_empty());
+        assert_eq!(areas.term.width, 30);
+    }
+
+    #[test]
+    fn bottom_split_keeps_minimum_rows() {
+        let mut panes = Panes::new(Sizes { split_bottom: 5, ..Sizes::default() });
+        let areas = panes.layout(full(), true);
+        assert_eq!(areas.term_inner.height, 4);
+        let mut panes = Panes::new(Sizes { split_bottom: 990, ..Sizes::default() });
+        let areas = panes.layout(full(), true);
+        assert_eq!(areas.editor_inner.height, 5);
+    }
+
+    #[test]
+    fn split_is_dropped_when_there_is_no_room() {
+        let mut panes = Panes::new(Sizes::default());
+        let areas = panes.layout(Rect::new(0, 0, 120, 10), true);
+        assert!(areas.editor.is_empty());
+        assert_eq!(areas.term.height, 9);
+    }
+
+    #[test]
+    fn right_side_places_terminal_beside_editor() {
+        let mut panes = Panes::new(Sizes { side: Side::Right, ..Sizes::default() });
+        let areas = panes.layout(full(), true);
+        assert_eq!(areas.editor.y, areas.term.y);
+        assert_eq!(areas.editor.height, areas.term.height);
+        assert_eq!(areas.editor.right(), areas.term.x);
+        assert!(areas.term.width >= 20 && areas.editor.width >= 20);
+    }
+
+    #[test]
+    fn terminal_inner_area_excludes_borders() {
+        let mut panes = Panes::new(Sizes::default());
+        let areas = panes.layout(full(), false);
+        assert_eq!(areas.term_inner.width, areas.term.width - 2);
+        assert_eq!(areas.term_inner.height, areas.term.height - 2);
+    }
+
+    #[test]
+    fn dragging_the_explorer_border_resizes_it() {
+        let mut panes = Panes::new(Sizes::default());
+        let areas = panes.layout(full(), true);
+        let edge = areas.explorer.right() - 1;
+        assert_eq!(press(&mut panes, edge, 10), PaneEvent::Moved);
+        assert_eq!(drag(&mut panes, 44, 10), PaneEvent::Moved);
+        assert_eq!(release(&mut panes, 44, 10), PaneEvent::Dropped);
+        assert_eq!(panes.sizes().explorer, 45);
+        drag(&mut panes, 2, 10);
+        assert_eq!(panes.sizes().explorer, 45);
+        panes.layout(full(), true);
+        press(&mut panes, 44, 10);
+        drag(&mut panes, 2, 10);
+        assert_eq!(panes.sizes().explorer, 16);
+        drag(&mut panes, 119, 10);
+        assert_eq!(panes.sizes().explorer, 72);
+    }
+
+    #[test]
+    fn dragging_the_horizontal_border_resizes_the_terminal() {
+        let mut panes = Panes::new(Sizes::default());
+        let areas = panes.layout(full(), true);
+        let top = areas.term.y;
+        let x = areas.term.x + 5;
+        assert_eq!(press(&mut panes, x, top), PaneEvent::Moved);
+        drag(&mut panes, x, top - 10);
+        release(&mut panes, x, top - 10);
+        let after = panes.layout(full(), true);
+        assert_eq!(after.term.y, top - 10);
+        press(&mut panes, x, after.term.y);
+        drag(&mut panes, x, 0);
+        let clamped = panes.layout(full(), true);
+        assert_eq!(clamped.editor_inner.height, 5);
+        drag(&mut panes, x, 39);
+        let small = panes.layout(full(), true);
+        assert_eq!(small.term_inner.height, 4);
+    }
+
+    #[test]
+    fn dragging_works_with_the_terminal_on_the_right() {
+        let mut panes = Panes::new(Sizes { side: Side::Right, ..Sizes::default() });
+        let areas = panes.layout(full(), true);
+        let left = areas.term.x;
+        assert_eq!(press(&mut panes, left, 12), PaneEvent::Moved);
+        drag(&mut panes, left + 20, 12);
+        release(&mut panes, left + 20, 12);
+        let after = panes.layout(full(), true);
+        assert_eq!(after.term.x, left + 20);
+    }
+
+    #[test]
+    fn presses_away_from_borders_are_ignored() {
+        let mut panes = Panes::new(Sizes::default());
+        panes.layout(full(), true);
+        assert_eq!(press(&mut panes, 60, 12), PaneEvent::Ignored);
+        assert_eq!(drag(&mut panes, 70, 12), PaneEvent::Ignored);
+        assert_eq!(release(&mut panes, 70, 12), PaneEvent::Ignored);
+    }
+
+    #[test]
+    fn toggling_the_side_keeps_separate_ratios() {
+        let mut panes = Panes::new(Sizes::default());
+        assert_eq!(panes.toggle_side(), Side::Right);
+        assert_eq!(panes.sizes().split_right, DEFAULT_SPLIT_RIGHT);
+        assert_eq!(panes.toggle_side(), Side::Bottom);
+    }
+}

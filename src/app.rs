@@ -6,22 +6,32 @@ use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
-use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::style::{Color, Style, Stylize};
-use ratatui::text::Line;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::clipboard::Clipboard;
 use crate::editor::Editors;
 use crate::explorer::{Action, Explorer};
+use crate::layout::{Areas, PaneEvent, Panes};
+use crate::prefs::Prefs;
 use crate::projects::{Outcome, Places, ProjectStore, ProjectsScreen};
 use crate::runner;
 use crate::term::Term;
+use crate::theme::Theme;
 use crate::Msg;
 
-const EXPLORER_WIDTH: u16 = 30;
-const MIN_TERM_ROWS: u16 = 6;
-const MIN_SPLIT_ROWS: u16 = 12;
+const HINTS: [(&str, &str); 8] = [
+    ("F2", "archivos"),
+    ("F3", "editor"),
+    ("F4", "terminal"),
+    ("F6", "proyectos"),
+    ("F7", "ejecutar"),
+    ("F8", "terminal"),
+    ("F9", "tema"),
+    ("Ctrl+Q", "salir"),
+];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Focus {
@@ -35,18 +45,6 @@ enum Flow {
     Quit,
 }
 
-#[derive(Default, Clone, Copy)]
-struct Areas {
-    bar: Rect,
-    body: Rect,
-    explorer: Rect,
-    separator: Rect,
-    tabs: Rect,
-    editor: Rect,
-    hsep: Rect,
-    term: Rect,
-}
-
 pub struct App {
     term: Term,
     explorer: Explorer,
@@ -56,10 +54,11 @@ pub struct App {
     open_armed: Option<PathBuf>,
     clipboard: Clipboard,
     quit_armed: bool,
-    show_explorer: bool,
     focus: Focus,
     status: String,
-    areas: Areas,
+    panes: Panes,
+    theme: Theme,
+    store: ProjectStore,
     rx: Receiver<Msg>,
     dirty: bool,
 }
@@ -73,13 +72,16 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let places = Places::detect();
         let store = ProjectStore::at_default(places.home());
-        let mut projects = ProjectsScreen::new(places, store, tx.clone());
+        let prefs = Prefs::from_json(store.ui().as_ref());
+        let theme = Theme::by_name(&prefs.theme);
+        let mut panes = Panes::new(prefs.sizes);
+        let mut projects = ProjectsScreen::new(places, store.clone(), tx.clone());
         if project.is_none() {
             projects.show();
         }
         let size = terminal.size()?;
-        let areas = Self::layout(Rect::new(0, 0, size.width, size.height), true, false);
-        let term = Term::spawn(areas.term.height, areas.term.width, &root, tx.clone())?;
+        let areas = panes.layout(Rect::new(0, 0, size.width, size.height), false);
+        let term = Term::spawn(areas.term_inner.height, areas.term_inner.width, &root, tx.clone())?;
         std::thread::spawn(move || {
             while let Ok(ev) = event::read() {
                 if tx.send(Msg::Input(ev)).is_err() {
@@ -90,16 +92,17 @@ impl App {
         Ok(Self {
             term,
             explorer: Explorer::new(root),
-            editors: Editors::new(),
+            editors: Editors::new(theme.syntect),
             projects,
             project,
             open_armed: None,
             clipboard: Clipboard::new(),
             quit_armed: false,
-            show_explorer: true,
             focus: Focus::Explorer,
             status: String::new(),
-            areas,
+            panes,
+            theme,
+            store,
             rx,
             dirty: true,
         })
@@ -122,88 +125,88 @@ impl App {
         }
     }
 
-    fn layout(full: Rect, show_explorer: bool, has_editor: bool) -> Areas {
-        let [bar, body] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(full);
-        let mut areas = Areas { bar, body, term: body, ..Default::default() };
-        if show_explorer && body.width >= EXPLORER_WIDTH + 20 {
-            let [explorer, separator, right] = Layout::horizontal([
-                Constraint::Length(EXPLORER_WIDTH),
-                Constraint::Length(1),
-                Constraint::Fill(1),
-            ])
-            .areas(body);
-            areas = Areas { bar, body, explorer, separator, term: right, ..Default::default() };
-        }
-        if has_editor && areas.term.height >= MIN_SPLIT_ROWS {
-            let right = areas.term;
-            let term_rows = (right.height * 35 / 100).max(MIN_TERM_ROWS);
-            let [top, hsep, term] = Layout::vertical([
-                Constraint::Fill(1),
-                Constraint::Length(1),
-                Constraint::Length(term_rows),
-            ])
-            .areas(right);
-            let [tabs, editor] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(top);
-            areas = Areas { tabs, editor, hsep, term, ..areas };
-        }
-        areas
-    }
-
     fn draw(&mut self, f: &mut Frame) {
-        self.areas = Self::layout(f.area(), self.show_explorer, !self.editors.is_empty());
-        let a = self.areas;
-        self.term.resize(a.term.height, a.term.width);
-
-        let mut title = vec![" TCode ".bold().fg(Color::Black).bg(Color::Cyan)];
-        if let Some(name) = self.project.as_ref().and_then(|p| p.file_name()) {
-            title.push(format!(" {} ", name.to_string_lossy()).bold().fg(Color::Cyan));
-        }
-        if self.status.is_empty() {
-            title.push(
-                "  F2 archivos · F3 editor · F4 terminal · F6 proyectos · F7 ejecutar · Ctrl+B ocultar · Ctrl+Q salir"
-                    .fg(Color::DarkGray),
-            );
-        } else {
-            title.push(format!("  {}", self.status).fg(Color::Yellow));
-        }
-        f.render_widget(Line::from(title).style(Style::default().bg(Color::Black)), a.bar);
-
+        let a = self.panes.layout(f.area(), !self.editors.is_empty());
+        self.term.resize(a.term_inner.height, a.term_inner.width);
+        self.draw_bar(f, a.bar);
         if self.projects.visible() {
-            if let Some(pos) = self.projects.render(a.body, f.buffer_mut()) {
-                f.set_cursor_position(pos);
-            }
+            self.draw_projects(f, a.body);
             return;
         }
-        if !a.explorer.is_empty() {
-            self.explorer.render(a.explorer, f.buffer_mut(), self.focus == Focus::Explorer);
-            let sep = Style::default().fg(Color::Indexed(238)).bg(Color::Indexed(234));
-            for y in a.separator.top()..a.separator.bottom() {
-                f.buffer_mut()[(a.separator.x, y)].set_symbol("│").set_style(sep);
+        self.draw_explorer(f, &a);
+        self.draw_editor(f, &a);
+        self.draw_terminal(f, &a);
+    }
+
+    fn hint_spans(&self) -> Vec<Span<'static>> {
+        let theme = &self.theme;
+        let mut spans = vec![Span::raw("  ")];
+        for (i, (key, label)) in HINTS.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled(" · ", Style::default().fg(theme.guide)));
             }
+            spans.push(Span::styled(*key, Style::default().fg(theme.text)));
+            spans.push(Span::styled(format!(" {label}"), Style::default().fg(theme.dim)));
         }
-        self.draw_editor(f);
-        self.term.render(a.term, f.buffer_mut());
-        if self.focus == Focus::Terminal {
-            if let Some(pos) = self.term.cursor(a.term) {
-                f.set_cursor_position(pos);
-            }
+        spans
+    }
+
+    fn draw_bar(&self, f: &mut Frame, bar: Rect) {
+        let theme = &self.theme;
+        let pill = Style::default().fg(theme.on_main).bg(theme.main).add_modifier(Modifier::BOLD);
+        let mut spans = vec![Span::styled(" TCode ", pill)];
+        if let Some(name) = self.project.as_ref().and_then(|p| p.file_name()) {
+            let style = Style::default().fg(theme.main).add_modifier(Modifier::BOLD);
+            spans.push(Span::styled(format!(" {} ", name.to_string_lossy()), style));
+        }
+        if self.status.is_empty() {
+            spans.extend(self.hint_spans());
+        } else {
+            spans.push(Span::styled(format!("  {}", self.status), Style::default().fg(theme.warn)));
+        }
+        f.render_widget(Line::from(spans), bar);
+    }
+
+    fn draw_projects(&mut self, f: &mut Frame, body: Rect) {
+        let block = self.theme.frame(" Proyectos ", true);
+        let inner = block.inner(body);
+        f.render_widget(block, body);
+        if let Some(pos) = self.projects.render(inner, f.buffer_mut(), &self.theme) {
+            f.set_cursor_position(pos);
         }
     }
 
-    fn draw_editor(&mut self, f: &mut Frame) {
-        let a = self.areas;
+    fn draw_explorer(&mut self, f: &mut Frame, a: &Areas) {
+        if a.explorer.is_empty() {
+            return;
+        }
+        let focused = self.focus == Focus::Explorer;
+        f.render_widget(self.theme.frame(" Archivos ", focused), a.explorer);
+        self.explorer.render(a.explorer_inner, f.buffer_mut(), focused, &self.theme);
+    }
+
+    fn draw_editor(&mut self, f: &mut Frame, a: &Areas) {
         if a.editor.is_empty() {
             return;
         }
-        self.editors.render_tabs(a.tabs, f.buffer_mut());
         let focused = self.focus == Focus::Editor;
-        self.editors.render(a.editor, f.buffer_mut(), focused);
-        let line = Style::default().fg(Color::Indexed(238)).bg(Color::Indexed(234));
-        for x in a.hsep.left()..a.hsep.right() {
-            f.buffer_mut()[(x, a.hsep.y)].set_symbol("─").set_style(line);
-        }
+        f.render_widget(self.theme.frame("", focused), a.editor);
+        let tabs = Rect::new(a.editor.x + 2, a.editor.y, a.editor.width.saturating_sub(4), 1);
+        self.editors.render_tabs(tabs, f.buffer_mut(), &self.theme);
+        self.editors.render(a.editor_inner, f.buffer_mut(), focused, &self.theme);
         if focused {
             if let Some(pos) = self.editors.cursor() {
+                f.set_cursor_position(pos);
+            }
+        }
+    }
+
+    fn draw_terminal(&mut self, f: &mut Frame, a: &Areas) {
+        let focused = self.focus == Focus::Terminal;
+        f.render_widget(self.theme.frame(" Terminal ", focused), a.term);
+        self.term.render(a.term_inner, f.buffer_mut());
+        if focused {
+            if let Some(pos) = self.term.cursor(a.term_inner) {
                 f.set_cursor_position(pos);
             }
         }
@@ -225,12 +228,37 @@ impl App {
 
     fn set_focus(&mut self, focus: Focus) {
         if focus == Focus::Explorer {
-            self.show_explorer = true;
+            self.panes.show_explorer();
             if self.focus != Focus::Explorer {
                 self.explorer.refresh();
             }
         }
         self.focus = focus;
+    }
+
+    fn toggle_explorer(&mut self) {
+        let shown = self.panes.toggle_explorer();
+        self.set_focus(if shown { Focus::Explorer } else { Focus::Terminal });
+    }
+
+    fn toggle_side(&mut self) {
+        let side = self.panes.toggle_side();
+        self.status = format!("Terminal {}", side.label());
+        self.save_prefs();
+    }
+
+    fn cycle_theme(&mut self) {
+        self.theme = self.theme.next();
+        self.editors.set_theme(self.theme.syntect);
+        self.status = format!("Tema: {}", self.theme.name);
+        self.save_prefs();
+    }
+
+    fn save_prefs(&mut self) {
+        let prefs = Prefs { theme: self.theme.name.to_string(), sizes: self.panes.sizes() };
+        if self.store.set_ui(prefs.fields()).is_err() {
+            self.status = "No se pudieron guardar las preferencias".into();
+        }
     }
 
     fn on_paste(&mut self, text: &str) {
@@ -292,10 +320,10 @@ impl App {
         let _ = self.projects.remember(&root);
         self.enter_folder(&root);
         self.explorer = Explorer::new(root.clone());
-        self.editors = Editors::new();
+        self.editors = Editors::new(self.theme.syntect);
         self.project = Some(root);
         self.projects.hide();
-        self.show_explorer = true;
+        self.panes.show_explorer();
         self.focus = Focus::Explorer;
     }
 
@@ -431,10 +459,9 @@ impl App {
             KeyCode::F(3) => self.focus_editor(),
             KeyCode::F(4) => self.set_focus(Focus::Terminal),
             KeyCode::F(6) => self.toggle_projects(),
-            KeyCode::Char('b') if ctrl => {
-                self.show_explorer = !self.show_explorer;
-                self.set_focus(if self.show_explorer { Focus::Explorer } else { Focus::Terminal });
-            }
+            KeyCode::F(8) => self.toggle_side(),
+            KeyCode::F(9) => self.cycle_theme(),
+            KeyCode::Char('b') if ctrl => self.toggle_explorer(),
             KeyCode::Char('s') if ctrl && in_editor => self.save(),
             KeyCode::Char('w') if ctrl && in_editor => self.close_tab(),
             KeyCode::F(7) => self.run_file(),
@@ -463,46 +490,63 @@ impl App {
             self.apply(outcome);
             return;
         }
+        match self.panes.mouse(m) {
+            PaneEvent::Ignored => self.route_mouse(m),
+            PaneEvent::Moved => {}
+            PaneEvent::Dropped => self.save_prefs(),
+        }
+    }
+
+    fn route_mouse(&mut self, m: MouseEvent) {
+        let a = self.panes.areas();
         let pos = Position::new(m.column, m.row);
-        let in_explorer = self.areas.explorer.contains(pos);
-        let in_term = self.areas.term.contains(pos);
-        let in_tabs = self.areas.tabs.contains(pos);
-        let in_editor = self.areas.editor.contains(pos);
+        let on_tabs = a.editor.contains(pos) && m.row == a.editor.y;
         match m.kind {
-            MouseEventKind::Down(MouseButton::Left) if in_tabs => {
-                if let Some(i) = self.editors.tab_at(m.column) {
-                    self.editors.activate(i);
-                    self.set_focus(Focus::Editor);
-                }
-            }
-            MouseEventKind::Down(MouseButton::Left) if in_editor => {
+            MouseEventKind::Down(MouseButton::Left) if on_tabs => self.click_tab(m.column),
+            MouseEventKind::Down(MouseButton::Left) if a.editor_inner.contains(pos) => {
                 self.set_focus(Focus::Editor);
                 self.editors.mouse_down(m.column, m.row);
             }
             MouseEventKind::Drag(MouseButton::Left) => self.editors.mouse_drag(m.column, m.row),
             MouseEventKind::Up(MouseButton::Left) => self.editors.mouse_up(),
-            MouseEventKind::Down(MouseButton::Left) if in_explorer => {
-                self.set_focus(Focus::Explorer);
-                let action = self.explorer.click(m.row - self.areas.explorer.y);
-                self.on_action(action);
-            }
-            MouseEventKind::Down(_) if in_term => self.set_focus(Focus::Terminal),
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let up = m.kind == MouseEventKind::ScrollUp;
-                if in_explorer {
-                    self.explorer.scroll(if up { -3 } else { 3 });
-                } else if in_editor {
-                    self.editors.scroll(if up { -3 } else { 3 });
-                } else if in_term && self.term.alternate() {
-                    let code = if up { KeyCode::Up } else { KeyCode::Down };
-                    for _ in 0..3 {
-                        self.term.key(code.into());
-                    }
-                } else if in_term {
-                    self.term.scroll(if up { 3 } else { -3 });
-                }
-            }
+            MouseEventKind::Down(MouseButton::Left) if a.explorer.contains(pos) => self.click_explorer(m.row),
+            MouseEventKind::Down(_) if a.term.contains(pos) => self.set_focus(Focus::Terminal),
+            MouseEventKind::Down(MouseButton::Left) if a.editor.contains(pos) => self.set_focus(Focus::Editor),
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => self.scroll_at(pos, m.kind == MouseEventKind::ScrollUp),
             _ => {}
+        }
+    }
+
+    fn click_tab(&mut self, column: u16) {
+        if let Some(i) = self.editors.tab_at(column) {
+            self.editors.activate(i);
+            self.set_focus(Focus::Editor);
+        }
+    }
+
+    fn click_explorer(&mut self, row: u16) {
+        self.set_focus(Focus::Explorer);
+        let inner = self.panes.areas().explorer_inner;
+        if row >= inner.y && row < inner.bottom() {
+            let action = self.explorer.click(row - inner.y);
+            self.on_action(action);
+        }
+    }
+
+    fn scroll_at(&mut self, pos: Position, up: bool) {
+        let a = self.panes.areas();
+        let delta = if up { -3 } else { 3 };
+        if a.explorer.contains(pos) {
+            self.explorer.scroll(delta);
+        } else if a.editor.contains(pos) {
+            self.editors.scroll(delta);
+        } else if a.term.contains(pos) && self.term.alternate() {
+            let code = if up { KeyCode::Up } else { KeyCode::Down };
+            for _ in 0..3 {
+                self.term.key(code.into());
+            }
+        } else if a.term.contains(pos) {
+            self.term.scroll(if up { 3 } else { -3 });
         }
     }
 }

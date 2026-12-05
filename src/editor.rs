@@ -7,32 +7,41 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use syntect::highlighting::{
-    FontStyle, HighlightState, Highlighter, RangedHighlightIterator, Theme, ThemeSet,
+    FontStyle, HighlightState, Highlighter, RangedHighlightIterator, Theme as SynTheme, ThemeSet,
 };
 use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use crate::theme::Theme;
 
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_HIGHLIGHT_LINE: usize = 2000;
 const MAX_UNDO: usize = 2000;
 const INDENT: &str = "    ";
 const TAB_WIDTH: usize = 4;
-const CURRENT_LINE_BG: Color = Color::Indexed(236);
-const SELECTION_BG: Color = Color::Indexed(24);
 
 type Pos = (usize, usize);
 
 struct Assets {
     syntaxes: SyntaxSet,
-    theme: Theme,
+    themes: ThemeSet,
+    fallback: SynTheme,
+}
+
+impl Assets {
+    fn theme(&self, name: &str) -> &SynTheme {
+        self.themes.themes.get(name).unwrap_or(&self.fallback)
+    }
 }
 
 fn assets() -> &'static Assets {
     static CELL: OnceLock<Assets> = OnceLock::new();
     CELL.get_or_init(|| {
-        let mut themes = ThemeSet::load_defaults();
-        let theme = themes.themes.remove("base16-ocean.dark").unwrap_or_default();
-        Assets { syntaxes: SyntaxSet::load_defaults_newlines(), theme }
+        Assets {
+            syntaxes: SyntaxSet::load_defaults_newlines(),
+            themes: ThemeSet::load_defaults(),
+            fallback: SynTheme::default(),
+        }
     })
 }
 
@@ -57,12 +66,13 @@ fn convert(style: syntect::highlighting::Style) -> Style {
 
 struct SyntaxCache {
     syntax: &'static SyntaxReference,
+    theme: &'static str,
     states: Vec<(ParseState, HighlightState)>,
     spans: Vec<Vec<(Style, usize)>>,
 }
 
 impl SyntaxCache {
-    fn new(path: &Path, first_line: &str) -> Self {
+    fn new(path: &Path, first_line: &str, theme: &'static str) -> Self {
         let syntaxes = &assets().syntaxes;
         let by_ext = path
             .extension()
@@ -76,7 +86,13 @@ impl SyntaxCache {
             .or(by_name)
             .or_else(|| syntaxes.find_syntax_by_first_line(first_line))
             .unwrap_or_else(|| syntaxes.find_syntax_plain_text());
-        Self { syntax, states: Vec::new(), spans: Vec::new() }
+        Self { syntax, theme, states: Vec::new(), spans: Vec::new() }
+    }
+
+    fn retheme(&mut self, theme: &'static str) {
+        self.theme = theme;
+        self.states.clear();
+        self.spans.clear();
     }
 
     fn invalidate(&mut self, from: usize) {
@@ -88,7 +104,7 @@ impl SyntaxCache {
 
     fn ensure(&mut self, lines: &[String], upto: usize) {
         let a = assets();
-        let hl = Highlighter::new(&a.theme);
+        let hl = Highlighter::new(a.theme(self.theme));
         if self.states.is_empty() {
             let fresh = (ParseState::new(self.syntax), HighlightState::new(&hl, ScopeStack::new()));
             self.states.push(fresh);
@@ -166,7 +182,7 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn open(path: &Path) -> Result<Self, String> {
+    pub fn open(path: &Path, theme: &'static str) -> Result<Self, String> {
         let meta = fs::metadata(path).map_err(|e| e.to_string())?;
         if !meta.is_file() {
             return Err("no es un archivo".into());
@@ -192,7 +208,7 @@ impl Editor {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
-        let cache = SyntaxCache::new(path, lines.first().map(String::as_str).unwrap_or(""));
+        let cache = SyntaxCache::new(path, lines.first().map(String::as_str).unwrap_or(""), theme);
         Ok(Self {
             path: path.to_path_buf(),
             name,
@@ -214,6 +230,10 @@ impl Editor {
             crlf,
             final_newline,
         })
+    }
+
+    pub fn retheme(&mut self, theme: &'static str) {
+        self.cache.retheme(theme);
     }
 
     pub fn name(&self) -> &str {
@@ -763,7 +783,7 @@ impl Editor {
         self.follow = false;
     }
 
-    pub fn render(&mut self, area: Rect, buf: &mut Buffer, focused: bool) {
+    pub fn render(&mut self, area: Rect, buf: &mut Buffer, focused: bool, theme: &Theme) {
         self.area = area;
         let digits = self.lines.len().to_string().len().max(3);
         self.gutter = digits + 2;
@@ -781,8 +801,8 @@ impl Editor {
                 break;
             }
             let y = area.y + row as u16;
-            self.draw_gutter(buf, area, y, idx, digits);
-            self.draw_line(buf, Rect::new(area.x + self.gutter as u16, y, text_w as u16, 1), idx);
+            self.draw_gutter(buf, area, y, idx, digits, theme);
+            self.draw_line(buf, Rect::new(area.x + self.gutter as u16, y, text_w as u16, 1), idx, theme);
         }
         if focused {
             self.locate_cursor(area, text_w);
@@ -799,9 +819,9 @@ impl Editor {
         self.screen_cursor = Some((x as u16, area.y + (l - self.top) as u16));
     }
 
-    fn draw_gutter(&self, buf: &mut Buffer, area: Rect, y: u16, idx: usize, digits: usize) {
+    fn draw_gutter(&self, buf: &mut Buffer, area: Rect, y: u16, idx: usize, digits: usize, theme: &Theme) {
         let current = idx == self.cursor.0;
-        let fg = if current { Color::Indexed(250) } else { Color::Indexed(240) };
+        let fg = if current { theme.text } else { theme.guide };
         let text = format!("{:>digits$}  ", idx + 1);
         buf.set_stringn(area.x, y, text, self.gutter.min(area.width as usize), Style::default().fg(fg));
     }
@@ -816,12 +836,12 @@ impl Editor {
         Some((start, end))
     }
 
-    fn draw_line(&self, buf: &mut Buffer, rect: Rect, idx: usize) {
+    fn draw_line(&self, buf: &mut Buffer, rect: Rect, idx: usize, theme: &Theme) {
         if rect.width == 0 {
             return;
         }
         let base = if idx == self.cursor.0 {
-            Style::default().bg(CURRENT_LINE_BG)
+            Style::default().bg(theme.current_line)
         } else {
             Style::default()
         };
@@ -848,13 +868,13 @@ impl Editor {
             }
             let mut style = base.patch(spans.get(span).map(|s| s.0).unwrap_or_default());
             if selected.is_some_and(|(s, e)| col >= s && col < e) {
-                style = style.bg(SELECTION_BG);
+                style = style.bg(theme.selection);
             }
             self.put_char(buf, rect, x, w, ch, style);
             x += w;
         }
         if selected.is_some_and(|(_, e)| e == usize::MAX) && x >= self.left && x - self.left < text_w {
-            buf[(rect.x + (x - self.left) as u16, rect.y)].set_symbol(" ").set_style(base.bg(SELECTION_BG));
+            buf[(rect.x + (x - self.left) as u16, rect.y)].set_symbol(" ").set_style(base.bg(theme.selection));
         }
     }
 
@@ -882,12 +902,20 @@ pub struct Editors {
     active: usize,
     close_armed: bool,
     dragging: bool,
+    syntect: &'static str,
     hits: Vec<(usize, u16, u16)>,
 }
 
 impl Editors {
-    pub fn new() -> Self {
-        Self { items: Vec::new(), active: 0, close_armed: false, dragging: false, hits: Vec::new() }
+    pub fn new(syntect: &'static str) -> Self {
+        Self { items: Vec::new(), active: 0, close_armed: false, dragging: false, syntect, hits: Vec::new() }
+    }
+
+    pub fn set_theme(&mut self, syntect: &'static str) {
+        self.syntect = syntect;
+        for editor in &mut self.items {
+            editor.retheme(syntect);
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -912,7 +940,7 @@ impl Editors {
             self.activate(i);
             return Ok(());
         }
-        let editor = Editor::open(&canon)?;
+        let editor = Editor::open(&canon, self.syntect)?;
         self.items.push(editor);
         self.activate(self.items.len() - 1);
         Ok(())
@@ -979,15 +1007,14 @@ impl Editors {
         self.items.get(self.active).and_then(Editor::cursor_screen)
     }
 
-    pub fn render(&mut self, area: Rect, buf: &mut Buffer, focused: bool) {
+    pub fn render(&mut self, area: Rect, buf: &mut Buffer, focused: bool, theme: &Theme) {
         if let Some(e) = self.items.get_mut(self.active) {
-            e.render(area, buf, focused);
+            e.render(area, buf, focused, theme);
         }
     }
 
-    pub fn render_tabs(&mut self, area: Rect, buf: &mut Buffer) {
+    pub fn render_tabs(&mut self, area: Rect, buf: &mut Buffer, theme: &Theme) {
         self.hits.clear();
-        buf.set_style(area, Style::default().bg(Color::Indexed(234)));
         let labels: Vec<String> = self
             .items
             .iter()
@@ -1004,9 +1031,9 @@ impl Editors {
                 break;
             }
             let style = if i == self.active {
-                Style::default().fg(Color::White).bg(Color::Indexed(24)).add_modifier(Modifier::BOLD)
+                Style::default().fg(theme.main).bg(theme.tab_active).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::Gray).bg(Color::Indexed(236))
+                Style::default().fg(theme.dim)
             };
             let room = (area.right() - x) as usize;
             buf.set_stringn(x, area.y, &labels[i], room, style);

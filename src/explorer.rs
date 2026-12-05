@@ -6,23 +6,11 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
+use crate::theme::Theme;
+
 const HIDDEN: &[&str] = &[
     ".git", "__pycache__", ".venv", "node_modules", ".mypy_cache", ".idea", "target",
 ];
-
-const ORANGE: Color = Color::Rgb(0xE6, 0x84, 0x5D);
-const BLUE: Color = Color::Rgb(0x7C, 0xAA, 0xE8);
-const LAVENDER: Color = Color::Rgb(0xB1, 0xA7, 0xE6);
-const GREEN: Color = Color::Rgb(0x7B, 0xE3, 0x96);
-const GOLD: Color = Color::Rgb(0xF2, 0xC1, 0x4E);
-const CYAN: Color = Color::Rgb(0x5F, 0xE1, 0xEA);
-const MAGENTA: Color = Color::Rgb(0xF0, 0x7A, 0xC0);
-const DIM: Color = Color::Rgb(0x8E, 0x8E, 0x9A);
-const TEXT: Color = Color::Rgb(0xD2, 0xD2, 0xD8);
-const GUIDE: Color = Color::Rgb(0x4A, 0x4A, 0x58);
-const PANEL: Color = Color::Indexed(234);
-const SELECTED: Color = Color::Rgb(0x2E, 0x3A, 0x52);
-const SELECTED_IDLE: Color = Color::Indexed(237);
 
 struct Node {
     path: PathBuf,
@@ -34,23 +22,23 @@ struct Node {
 }
 
 impl Node {
-    fn color(&self) -> Color {
+    fn color(&self, theme: &Theme) -> Color {
         if self.is_dir {
-            return BLUE;
+            return theme.agent;
         }
         let lower = self.name.to_lowercase();
         if lower.starts_with('.') || lower.ends_with(".lock") {
-            return DIM;
+            return theme.dim;
         }
         let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
         match ext {
-            "rs" | "java" | "kt" | "go" | "c" | "h" | "cpp" | "cc" | "hpp" | "cs" | "swift" => ORANGE,
-            "py" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "php" | "rb" | "lua" | "pl" => GOLD,
-            "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" => GREEN,
-            "json" | "toml" | "yaml" | "yml" | "xml" | "ini" | "cfg" | "conf" | "env" | "sql" => CYAN,
-            "md" | "txt" | "rst" | "pdf" | "png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" => LAVENDER,
-            "html" | "htm" | "css" | "scss" | "vue" | "svelte" => MAGENTA,
-            _ => TEXT,
+            "rs" | "java" | "kt" | "go" | "c" | "h" | "cpp" | "cc" | "hpp" | "cs" | "swift" => theme.main,
+            "py" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "php" | "rb" | "lua" | "pl" => theme.warn,
+            "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" => theme.done,
+            "json" | "toml" | "yaml" | "yml" | "xml" | "ini" | "cfg" | "conf" | "env" | "sql" => theme.info,
+            "md" | "txt" | "rst" | "pdf" | "png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" => theme.advisor,
+            "html" | "htm" | "css" | "scss" | "vue" | "svelte" => theme.accent,
+            _ => theme.text,
         }
     }
 }
@@ -232,30 +220,28 @@ impl Explorer {
         self.offset = (self.offset as isize + delta).clamp(0, max_off) as usize;
     }
 
-    pub fn render(&mut self, area: Rect, buf: &mut Buffer, focused: bool) {
+    pub fn render(&mut self, area: Rect, buf: &mut Buffer, focused: bool, theme: &Theme) {
         if self.height != area.height as usize {
             self.height = area.height as usize;
             self.clamp();
         }
-        let base = Style::default().bg(PANEL);
-        buf.set_style(area, base);
         let right = area.x + area.width;
         for (row, node) in self.nodes.iter().enumerate().skip(self.offset).take(area.height as usize) {
             let y = area.y + (row - self.offset) as u16;
             let selected = row == self.selected;
             let bg = match (selected, focused) {
-                (true, true) => SELECTED,
-                (true, false) => SELECTED_IDLE,
-                _ => PANEL,
+                (true, true) => Some(theme.row_focus),
+                (true, false) => Some(theme.row_idle),
+                _ => None,
             };
-            let row_style = base.bg(bg);
+            let row_style = bg.map_or(Style::default(), |c| Style::default().bg(c));
             buf.set_style(Rect::new(area.x, y, area.width, 1), row_style);
             let marker = if selected && focused { "▌" } else { " " };
-            let mut x = buf.set_stringn(area.x, y, marker, area.width as usize, row_style.fg(ORANGE)).0;
+            let mut x = buf.set_stringn(area.x, y, marker, area.width as usize, row_style.fg(theme.main)).0;
             let open = self.expanded.contains(&node.path);
-            let mut name_style = row_style.fg(node.color());
+            let mut name_style = row_style.fg(node.color(theme));
             if node.depth == 0 {
-                name_style = row_style.fg(ORANGE).add_modifier(Modifier::BOLD);
+                name_style = row_style.fg(theme.main).add_modifier(Modifier::BOLD);
             } else if node.is_dir && open {
                 name_style = name_style.add_modifier(Modifier::BOLD);
             }
@@ -265,11 +251,12 @@ impl Explorer {
             let mut pieces: Vec<(String, Style)> = Vec::new();
             if node.depth > 0 {
                 let branch = if node.last { "└─ " } else { "├─ " };
-                pieces.push((format!("{}{branch}", node.guides), row_style.fg(GUIDE)));
+                pieces.push((format!("{}{branch}", node.guides), row_style.fg(theme.guide)));
             }
             if node.is_dir {
                 let arrow = if open { "▾ " } else { "▸ " };
-                pieces.push((arrow.to_string(), row_style.fg(if node.depth == 0 { ORANGE } else { BLUE })));
+                let color = if node.depth == 0 { theme.main } else { theme.agent };
+                pieces.push((arrow.to_string(), row_style.fg(color)));
             }
             pieces.push((node.name.clone(), name_style));
             for (text, style) in pieces {

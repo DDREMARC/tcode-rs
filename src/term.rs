@@ -47,7 +47,7 @@ pub struct Term {
 }
 
 fn nz(n: u16) -> NonZeroU16 {
-    NonZeroU16::new(n.max(1)).unwrap()
+    NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN)
 }
 
 impl Term {
