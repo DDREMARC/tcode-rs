@@ -11,6 +11,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::{DefaultTerminal, Frame};
 
+use crate::about::{About, Welcome};
 use crate::clipboard::Clipboard;
 use crate::editor::Editors;
 use crate::explorer::{Action, Explorer};
@@ -18,11 +19,13 @@ use crate::layout::{Areas, PaneEvent, Panes};
 use crate::prefs::Prefs;
 use crate::projects::{Outcome, Places, ProjectStore, ProjectsScreen};
 use crate::runner;
+use crate::splash::Splash;
 use crate::term::Term;
 use crate::theme::Theme;
 use crate::Msg;
 
-const HINTS: [(&str, &str); 8] = [
+const HINTS: [(&str, &str); 9] = [
+    ("F1", "ayuda"),
     ("F2", "archivos"),
     ("F3", "editor"),
     ("F4", "terminal"),
@@ -60,6 +63,8 @@ pub struct App {
     theme: Theme,
     store: ProjectStore,
     rx: Receiver<Msg>,
+    splash: Option<Splash>,
+    about: About,
     dirty: bool,
 }
 
@@ -80,7 +85,9 @@ impl App {
             projects.show();
         }
         let size = terminal.size()?;
-        let areas = panes.layout(Rect::new(0, 0, size.width, size.height), false);
+        let areas = panes.layout(Rect::new(0, 0, size.width, size.height));
+        Editors::preload(tx.clone());
+        let splash = Splash::start(tx.clone());
         let term = Term::spawn(areas.term_inner.height, areas.term_inner.width, &root, tx.clone())?;
         std::thread::spawn(move || {
             while let Ok(ev) = event::read() {
@@ -104,6 +111,8 @@ impl App {
             theme,
             store,
             rx,
+            splash: Some(splash),
+            about: About::new(),
             dirty: true,
         })
     }
@@ -126,16 +135,23 @@ impl App {
     }
 
     fn draw(&mut self, f: &mut Frame) {
-        let a = self.panes.layout(f.area(), !self.editors.is_empty());
+        let a = self.panes.layout(f.area());
         self.term.resize(a.term_inner.height, a.term_inner.width);
+        if let Some(splash) = &self.splash {
+            splash.render(f.area(), f.buffer_mut(), &self.theme);
+            return;
+        }
         self.draw_bar(f, a.bar);
         if self.projects.visible() {
             self.draw_projects(f, a.body);
-            return;
+        } else {
+            self.draw_explorer(f, &a);
+            self.draw_editor(f, &a);
+            self.draw_terminal(f, &a);
         }
-        self.draw_explorer(f, &a);
-        self.draw_editor(f, &a);
-        self.draw_terminal(f, &a);
+        if self.about.visible() {
+            self.about.render(f.area(), f.buffer_mut(), &self.theme);
+        }
     }
 
     fn hint_spans(&self) -> Vec<Span<'static>> {
@@ -190,7 +206,11 @@ impl App {
             return;
         }
         let focused = self.focus == Focus::Editor;
-        f.render_widget(self.theme.frame("", focused), a.editor);
+        let title = if self.editors.is_empty() { " Editor " } else { "" };
+        f.render_widget(self.theme.frame(title, focused), a.editor);
+        if self.editors.is_empty() {
+            Welcome::render(a.editor_inner, f.buffer_mut(), &self.theme);
+        }
         let tabs = Rect::new(a.editor.x + 2, a.editor.y, a.editor.width.saturating_sub(4), 1);
         self.editors.render_tabs(tabs, f.buffer_mut(), &self.theme);
         self.editors.render(a.editor_inner, f.buffer_mut(), focused, &self.theme);
@@ -216,6 +236,9 @@ impl App {
         match msg {
             Msg::Exit => return Flow::Quit,
             Msg::Pty(bytes) => self.term.feed(&bytes),
+            Msg::Tick => self.on_tick(),
+            Msg::Loaded => self.on_loaded(),
+            Msg::Input(ev) if self.splash.is_some() => self.on_splash_input(&ev),
             Msg::Account(user) => self.projects.set_user(user),
             Msg::Repos(result) => self.projects.set_repos(result),
             Msg::Input(Event::Key(k)) if k.kind != KeyEventKind::Release => return self.on_key(k),
@@ -224,6 +247,30 @@ impl App {
             Msg::Input(_) => {}
         }
         Flow::Continue
+    }
+
+    fn on_tick(&mut self) {
+        if self.splash.as_ref().is_some_and(Splash::done) {
+            self.splash = None;
+        }
+    }
+
+    fn on_loaded(&mut self) {
+        if let Some(splash) = &mut self.splash {
+            splash.mark_loaded();
+        }
+    }
+
+    fn on_splash_input(&mut self, ev: &Event) {
+        let pressed = match ev {
+            Event::Key(k) => k.kind != KeyEventKind::Release,
+            Event::Mouse(m) => matches!(m.kind, MouseEventKind::Down(_)),
+            _ => false,
+        };
+        if let (true, Some(splash)) = (pressed, self.splash.as_mut()) {
+            splash.skip();
+            self.on_tick();
+        }
     }
 
     fn set_focus(&mut self, focus: Focus) {
@@ -268,6 +315,7 @@ impl App {
         }
         match self.editors.active_mut() {
             Some(editor) if self.focus == Focus::Editor => editor.insert_text(text),
+            None if self.focus == Focus::Editor => {}
             _ => self.term.paste(text),
         }
     }
@@ -335,6 +383,16 @@ impl App {
         self.term.run(&format!("cd -- {}", runner::quote_str(&root.to_string_lossy())));
     }
 
+    fn on_about_key(&mut self, k: KeyEvent) -> Flow {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        match k.code {
+            KeyCode::F(1) | KeyCode::Esc => self.about.hide(),
+            KeyCode::Char('q') if ctrl => return self.request_quit(),
+            _ => {}
+        }
+        Flow::Continue
+    }
+
     fn on_projects_key(&mut self, k: KeyEvent) -> Flow {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
@@ -366,11 +424,7 @@ impl App {
     }
 
     fn focus_editor(&mut self) {
-        if self.editors.is_empty() {
-            self.status = "No hay archivos abiertos".into();
-        } else {
-            self.set_focus(Focus::Editor);
-        }
+        self.set_focus(Focus::Editor);
     }
 
     fn save(&mut self) {
@@ -450,6 +504,13 @@ impl App {
             self.open_armed = None;
         }
         self.status.clear();
+        if self.about.visible() {
+            return self.on_about_key(k);
+        }
+        if k.code == KeyCode::F(1) {
+            self.about.toggle();
+            return Flow::Continue;
+        }
         if self.projects.visible() {
             return self.on_projects_key(k);
         }
@@ -485,6 +546,12 @@ impl App {
     }
 
     fn on_mouse(&mut self, m: MouseEvent) {
+        if self.about.visible() {
+            if matches!(m.kind, MouseEventKind::Down(_)) {
+                self.about.hide();
+            }
+            return;
+        }
         if self.projects.visible() {
             let outcome = self.projects.mouse(m);
             self.apply(outcome);

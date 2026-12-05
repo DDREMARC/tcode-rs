@@ -175,7 +175,7 @@ impl Panes {
         }
     }
 
-    pub fn layout(&mut self, full: Rect, has_editor: bool) -> Areas {
+    pub fn layout(&mut self, full: Rect) -> Areas {
         let [bar, body] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(full);
         let mut areas = Areas { bar, body, term: body, ..Default::default() };
         let mut right = body;
@@ -189,9 +189,7 @@ impl Panes {
         }
         areas.term = right;
         self.split_live = false;
-        if has_editor {
-            self.split_right_side(&mut areas, right);
-        }
+        self.split_right_side(&mut areas, right);
         self.areas = areas.with_inner();
         self.areas
     }
@@ -326,15 +324,15 @@ mod tests {
     #[test]
     fn explorer_width_is_clamped_to_limits() {
         let mut panes = Panes::new(Sizes { explorer: 3, ..Sizes::default() });
-        assert_eq!(panes.layout(full(), false).explorer.width, 16);
+        assert_eq!(panes.layout(full()).explorer.width, 16);
         let mut panes = Panes::new(Sizes { explorer: 500, ..Sizes::default() });
-        assert_eq!(panes.layout(full(), false).explorer.width, 72);
+        assert_eq!(panes.layout(full()).explorer.width, 72);
     }
 
     #[test]
     fn explorer_hides_when_the_window_is_narrow() {
         let mut panes = Panes::new(Sizes::default());
-        let areas = panes.layout(Rect::new(0, 0, 30, 20), false);
+        let areas = panes.layout(Rect::new(0, 0, 30, 20));
         assert!(areas.explorer.is_empty());
         assert_eq!(areas.term.width, 30);
     }
@@ -342,17 +340,17 @@ mod tests {
     #[test]
     fn bottom_split_keeps_minimum_rows() {
         let mut panes = Panes::new(Sizes { split_bottom: 5, ..Sizes::default() });
-        let areas = panes.layout(full(), true);
+        let areas = panes.layout(full());
         assert_eq!(areas.term_inner.height, 4);
         let mut panes = Panes::new(Sizes { split_bottom: 990, ..Sizes::default() });
-        let areas = panes.layout(full(), true);
+        let areas = panes.layout(full());
         assert_eq!(areas.editor_inner.height, 5);
     }
 
     #[test]
     fn split_is_dropped_when_there_is_no_room() {
         let mut panes = Panes::new(Sizes::default());
-        let areas = panes.layout(Rect::new(0, 0, 120, 10), true);
+        let areas = panes.layout(Rect::new(0, 0, 120, 10));
         assert!(areas.editor.is_empty());
         assert_eq!(areas.term.height, 9);
     }
@@ -360,7 +358,7 @@ mod tests {
     #[test]
     fn right_side_places_terminal_beside_editor() {
         let mut panes = Panes::new(Sizes { side: Side::Right, ..Sizes::default() });
-        let areas = panes.layout(full(), true);
+        let areas = panes.layout(full());
         assert_eq!(areas.editor.y, areas.term.y);
         assert_eq!(areas.editor.height, areas.term.height);
         assert_eq!(areas.editor.right(), areas.term.x);
@@ -370,7 +368,7 @@ mod tests {
     #[test]
     fn terminal_inner_area_excludes_borders() {
         let mut panes = Panes::new(Sizes::default());
-        let areas = panes.layout(full(), false);
+        let areas = panes.layout(full());
         assert_eq!(areas.term_inner.width, areas.term.width - 2);
         assert_eq!(areas.term_inner.height, areas.term.height - 2);
     }
@@ -378,7 +376,7 @@ mod tests {
     #[test]
     fn dragging_the_explorer_border_resizes_it() {
         let mut panes = Panes::new(Sizes::default());
-        let areas = panes.layout(full(), true);
+        let areas = panes.layout(full());
         let edge = areas.explorer.right() - 1;
         assert_eq!(press(&mut panes, edge, 10), PaneEvent::Moved);
         assert_eq!(drag(&mut panes, 44, 10), PaneEvent::Moved);
@@ -386,7 +384,7 @@ mod tests {
         assert_eq!(panes.sizes().explorer, 45);
         drag(&mut panes, 2, 10);
         assert_eq!(panes.sizes().explorer, 45);
-        panes.layout(full(), true);
+        panes.layout(full());
         press(&mut panes, 44, 10);
         drag(&mut panes, 2, 10);
         assert_eq!(panes.sizes().explorer, 16);
@@ -397,39 +395,39 @@ mod tests {
     #[test]
     fn dragging_the_horizontal_border_resizes_the_terminal() {
         let mut panes = Panes::new(Sizes::default());
-        let areas = panes.layout(full(), true);
+        let areas = panes.layout(full());
         let top = areas.term.y;
         let x = areas.term.x + 5;
         assert_eq!(press(&mut panes, x, top), PaneEvent::Moved);
         drag(&mut panes, x, top - 10);
         release(&mut panes, x, top - 10);
-        let after = panes.layout(full(), true);
+        let after = panes.layout(full());
         assert_eq!(after.term.y, top - 10);
         press(&mut panes, x, after.term.y);
         drag(&mut panes, x, 0);
-        let clamped = panes.layout(full(), true);
+        let clamped = panes.layout(full());
         assert_eq!(clamped.editor_inner.height, 5);
         drag(&mut panes, x, 39);
-        let small = panes.layout(full(), true);
+        let small = panes.layout(full());
         assert_eq!(small.term_inner.height, 4);
     }
 
     #[test]
     fn dragging_works_with_the_terminal_on_the_right() {
         let mut panes = Panes::new(Sizes { side: Side::Right, ..Sizes::default() });
-        let areas = panes.layout(full(), true);
+        let areas = panes.layout(full());
         let left = areas.term.x;
         assert_eq!(press(&mut panes, left, 12), PaneEvent::Moved);
         drag(&mut panes, left + 20, 12);
         release(&mut panes, left + 20, 12);
-        let after = panes.layout(full(), true);
+        let after = panes.layout(full());
         assert_eq!(after.term.x, left + 20);
     }
 
     #[test]
     fn presses_away_from_borders_are_ignored() {
         let mut panes = Panes::new(Sizes::default());
-        panes.layout(full(), true);
+        panes.layout(full());
         assert_eq!(press(&mut panes, 60, 12), PaneEvent::Ignored);
         assert_eq!(drag(&mut panes, 70, 12), PaneEvent::Ignored);
         assert_eq!(release(&mut panes, 70, 12), PaneEvent::Ignored);

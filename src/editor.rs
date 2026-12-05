@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
 
 use ratatui::buffer::Buffer;
@@ -13,6 +14,7 @@ use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::theme::Theme;
+use crate::Msg;
 
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_HIGHLIGHT_LINE: usize = 2000;
@@ -909,6 +911,13 @@ pub struct Editors {
 impl Editors {
     pub fn new(syntect: &'static str) -> Self {
         Self { items: Vec::new(), active: 0, close_armed: false, dragging: false, syntect, hits: Vec::new() }
+    }
+
+    pub fn preload(tx: Sender<Msg>) {
+        std::thread::spawn(move || {
+            assets();
+            let _ = tx.send(Msg::Loaded);
+        });
     }
 
     pub fn set_theme(&mut self, syntect: &'static str) {

@@ -1,3 +1,4 @@
+mod about;
 mod app;
 mod clipboard;
 mod editor;
@@ -6,6 +7,7 @@ mod layout;
 mod prefs;
 mod projects;
 mod runner;
+mod splash;
 mod term;
 mod theme;
 
@@ -21,6 +23,8 @@ pub enum Msg {
     Pty(Vec<u8>),
     Input(Event),
     Exit,
+    Tick,
+    Loaded,
     Account(Option<String>),
     Repos(Result<Vec<projects::Repo>, String>),
 }
