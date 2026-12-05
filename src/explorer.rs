@@ -1,0 +1,221 @@
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+
+const HIDDEN: &[&str] = &[
+    ".git", "__pycache__", ".venv", "node_modules", ".mypy_cache", ".idea", "target",
+];
+
+struct Node {
+    path: PathBuf,
+    name: String,
+    depth: u16,
+    is_dir: bool,
+}
+
+pub enum Action {
+    None,
+    Open(PathBuf),
+}
+
+pub struct Explorer {
+    root: PathBuf,
+    nodes: Vec<Node>,
+    expanded: HashSet<PathBuf>,
+    selected: usize,
+    offset: usize,
+    height: usize,
+}
+
+impl Explorer {
+    pub fn new(root: PathBuf) -> Self {
+        let mut ex = Self {
+            expanded: HashSet::from([root.clone()]),
+            root,
+            nodes: Vec::new(),
+            selected: 0,
+            offset: 0,
+            height: 1,
+        };
+        ex.refresh();
+        ex
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn refresh(&mut self) {
+        let keep = self.nodes.get(self.selected).map(|n| n.path.clone());
+        self.nodes.clear();
+        let name = self
+            .root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.root.display().to_string());
+        self.nodes.push(Node { path: self.root.clone(), name, depth: 0, is_dir: true });
+        let root = self.root.clone();
+        self.walk(&root, 1);
+        self.expanded.retain(|p| p.is_dir());
+        self.selected = keep
+            .and_then(|k| self.nodes.iter().position(|n| n.path == k))
+            .unwrap_or(self.selected.min(self.nodes.len() - 1));
+        self.clamp();
+    }
+
+    fn walk(&mut self, dir: &Path, depth: u16) {
+        if !self.expanded.contains(dir) {
+            return;
+        }
+        let Ok(read) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<(bool, String, PathBuf)> = read
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if HIDDEN.contains(&name.as_str()) {
+                    return None;
+                }
+                let path = e.path();
+                Some((path.is_dir(), name, path))
+            })
+            .collect();
+        entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+        for (is_dir, name, path) in entries {
+            self.nodes.push(Node { path: path.clone(), name, depth, is_dir });
+            if is_dir {
+                self.walk(&path, depth + 1);
+            }
+        }
+    }
+
+    fn clamp(&mut self) {
+        let h = self.height.max(1);
+        if self.selected < self.offset {
+            self.offset = self.selected;
+        } else if self.selected >= self.offset + h {
+            self.offset = self.selected + 1 - h;
+        }
+        let max_off = self.nodes.len().saturating_sub(h);
+        self.offset = self.offset.min(max_off);
+    }
+
+    fn select(&mut self, i: isize) {
+        let last = self.nodes.len() as isize - 1;
+        self.selected = i.clamp(0, last.max(0)) as usize;
+        self.clamp();
+    }
+
+    fn toggle(&mut self, i: usize, open: Option<bool>) {
+        let node = &self.nodes[i];
+        if !node.is_dir || (node.depth == 0 && open != Some(true)) {
+            return;
+        }
+        let path = node.path.clone();
+        let is_open = self.expanded.contains(&path);
+        match open.unwrap_or(!is_open) {
+            true => self.expanded.insert(path),
+            false => self.expanded.remove(&path),
+        };
+        self.refresh();
+    }
+
+    fn activate(&mut self, i: usize) -> Action {
+        if self.nodes[i].is_dir {
+            self.toggle(i, None);
+            Action::None
+        } else {
+            Action::Open(self.nodes[i].path.clone())
+        }
+    }
+
+    fn parent_index(&self, i: usize) -> Option<usize> {
+        let d = self.nodes[i].depth;
+        (0..i).rev().find(|&j| self.nodes[j].depth + 1 == d)
+    }
+
+    pub fn key(&mut self, k: KeyEvent) -> Action {
+        let s = self.selected as isize;
+        let page = self.height.max(1) as isize;
+        match k.code {
+            KeyCode::Up | KeyCode::Char('k') => self.select(s - 1),
+            KeyCode::Down | KeyCode::Char('j') => self.select(s + 1),
+            KeyCode::PageUp => self.select(s - page),
+            KeyCode::PageDown => self.select(s + page),
+            KeyCode::Home => self.select(0),
+            KeyCode::End => self.select(isize::MAX / 2),
+            KeyCode::Char('r') => self.refresh(),
+            KeyCode::Right | KeyCode::Char('l') => {
+                let n = &self.nodes[self.selected];
+                if n.is_dir && self.expanded.contains(&n.path) {
+                    self.select(s + 1);
+                } else {
+                    self.toggle(self.selected, Some(true));
+                }
+            }
+            KeyCode::Left | KeyCode::Char('h') => {
+                let n = &self.nodes[self.selected];
+                if n.is_dir && n.depth > 0 && self.expanded.contains(&n.path) {
+                    self.toggle(self.selected, Some(false));
+                } else if let Some(p) = self.parent_index(self.selected) {
+                    self.select(p as isize);
+                }
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => return self.activate(self.selected),
+            _ => {}
+        }
+        Action::None
+    }
+
+    pub fn click(&mut self, row: u16) -> Action {
+        let i = self.offset + row as usize;
+        if i >= self.nodes.len() {
+            return Action::None;
+        }
+        self.selected = i;
+        self.activate(i)
+    }
+
+    pub fn scroll(&mut self, delta: isize) {
+        let max_off = self.nodes.len().saturating_sub(self.height.max(1)) as isize;
+        self.offset = (self.offset as isize + delta).clamp(0, max_off) as usize;
+    }
+
+    pub fn render(&mut self, area: Rect, buf: &mut Buffer, focused: bool) {
+        if self.height != area.height as usize {
+            self.height = area.height as usize;
+            self.clamp();
+        }
+        let base = Style::default().bg(Color::Indexed(234));
+        buf.set_style(area, base);
+        for (row, node) in self.nodes.iter().enumerate().skip(self.offset).take(area.height as usize) {
+            let y = area.y + (row - self.offset) as u16;
+            let icon = match (node.is_dir, self.expanded.contains(&node.path)) {
+                (true, true) => "▾ ",
+                (true, false) => "▸ ",
+                _ => "  ",
+            };
+            let mut style = if node.depth == 0 {
+                base.fg(Color::Cyan).add_modifier(Modifier::BOLD)
+            } else if node.is_dir {
+                base.fg(Color::Blue)
+            } else {
+                base.fg(Color::Gray)
+            };
+            if row == self.selected {
+                style = if focused {
+                    style.bg(Color::Indexed(24)).fg(Color::White)
+                } else {
+                    style.bg(Color::Indexed(237))
+                };
+                buf.set_style(Rect::new(area.x, y, area.width, 1), style);
+            }
+            let indent = " ".repeat((node.depth as usize) * 2);
+            let text = format!(" {indent}{icon}{}", node.name);
+            buf.set_stringn(area.x, y, text, area.width as usize, style);
+        }
+    }
+}
