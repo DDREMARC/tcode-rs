@@ -10,11 +10,49 @@ const HIDDEN: &[&str] = &[
     ".git", "__pycache__", ".venv", "node_modules", ".mypy_cache", ".idea", "target",
 ];
 
+const ORANGE: Color = Color::Rgb(0xE6, 0x84, 0x5D);
+const BLUE: Color = Color::Rgb(0x7C, 0xAA, 0xE8);
+const LAVENDER: Color = Color::Rgb(0xB1, 0xA7, 0xE6);
+const GREEN: Color = Color::Rgb(0x7B, 0xE3, 0x96);
+const GOLD: Color = Color::Rgb(0xF2, 0xC1, 0x4E);
+const CYAN: Color = Color::Rgb(0x5F, 0xE1, 0xEA);
+const MAGENTA: Color = Color::Rgb(0xF0, 0x7A, 0xC0);
+const DIM: Color = Color::Rgb(0x8E, 0x8E, 0x9A);
+const TEXT: Color = Color::Rgb(0xD2, 0xD2, 0xD8);
+const GUIDE: Color = Color::Rgb(0x4A, 0x4A, 0x58);
+const PANEL: Color = Color::Indexed(234);
+const SELECTED: Color = Color::Rgb(0x2E, 0x3A, 0x52);
+const SELECTED_IDLE: Color = Color::Indexed(237);
+
 struct Node {
     path: PathBuf,
     name: String,
     depth: u16,
     is_dir: bool,
+    guides: String,
+    last: bool,
+}
+
+impl Node {
+    fn color(&self) -> Color {
+        if self.is_dir {
+            return BLUE;
+        }
+        let lower = self.name.to_lowercase();
+        if lower.starts_with('.') || lower.ends_with(".lock") {
+            return DIM;
+        }
+        let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+        match ext {
+            "rs" | "java" | "kt" | "go" | "c" | "h" | "cpp" | "cc" | "hpp" | "cs" | "swift" => ORANGE,
+            "py" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "php" | "rb" | "lua" | "pl" => GOLD,
+            "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" => GREEN,
+            "json" | "toml" | "yaml" | "yml" | "xml" | "ini" | "cfg" | "conf" | "env" | "sql" => CYAN,
+            "md" | "txt" | "rst" | "pdf" | "png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" => LAVENDER,
+            "html" | "htm" | "css" | "scss" | "vue" | "svelte" => MAGENTA,
+            _ => TEXT,
+        }
+    }
 }
 
 pub enum Action {
@@ -57,9 +95,16 @@ impl Explorer {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.root.display().to_string());
-        self.nodes.push(Node { path: self.root.clone(), name, depth: 0, is_dir: true });
+        self.nodes.push(Node {
+            path: self.root.clone(),
+            name,
+            depth: 0,
+            is_dir: true,
+            guides: String::new(),
+            last: true,
+        });
         let root = self.root.clone();
-        self.walk(&root, 1);
+        self.walk(&root, 1, String::new());
         self.expanded.retain(|p| p.is_dir());
         self.selected = keep
             .and_then(|k| self.nodes.iter().position(|n| n.path == k))
@@ -67,7 +112,7 @@ impl Explorer {
         self.clamp();
     }
 
-    fn walk(&mut self, dir: &Path, depth: u16) {
+    fn walk(&mut self, dir: &Path, depth: u16, guides: String) {
         if !self.expanded.contains(dir) {
             return;
         }
@@ -84,10 +129,13 @@ impl Explorer {
             })
             .collect();
         entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
-        for (is_dir, name, path) in entries {
-            self.nodes.push(Node { path: path.clone(), name, depth, is_dir });
+        let count = entries.len();
+        for (i, (is_dir, name, path)) in entries.into_iter().enumerate() {
+            let last = i + 1 == count;
+            self.nodes.push(Node { path: path.clone(), name, depth, is_dir, guides: guides.clone(), last });
             if is_dir {
-                self.walk(&path, depth + 1);
+                let child = format!("{guides}{}", if last { "   " } else { "│  " });
+                self.walk(&path, depth + 1, child);
             }
         }
     }
@@ -189,33 +237,47 @@ impl Explorer {
             self.height = area.height as usize;
             self.clamp();
         }
-        let base = Style::default().bg(Color::Indexed(234));
+        let base = Style::default().bg(PANEL);
         buf.set_style(area, base);
+        let right = area.x + area.width;
         for (row, node) in self.nodes.iter().enumerate().skip(self.offset).take(area.height as usize) {
             let y = area.y + (row - self.offset) as u16;
-            let icon = match (node.is_dir, self.expanded.contains(&node.path)) {
-                (true, true) => "▾ ",
-                (true, false) => "▸ ",
-                _ => "  ",
+            let selected = row == self.selected;
+            let bg = match (selected, focused) {
+                (true, true) => SELECTED,
+                (true, false) => SELECTED_IDLE,
+                _ => PANEL,
             };
-            let mut style = if node.depth == 0 {
-                base.fg(Color::Cyan).add_modifier(Modifier::BOLD)
-            } else if node.is_dir {
-                base.fg(Color::Blue)
-            } else {
-                base.fg(Color::Gray)
-            };
-            if row == self.selected {
-                style = if focused {
-                    style.bg(Color::Indexed(24)).fg(Color::White)
-                } else {
-                    style.bg(Color::Indexed(237))
-                };
-                buf.set_style(Rect::new(area.x, y, area.width, 1), style);
+            let row_style = base.bg(bg);
+            buf.set_style(Rect::new(area.x, y, area.width, 1), row_style);
+            let marker = if selected && focused { "▌" } else { " " };
+            let mut x = buf.set_stringn(area.x, y, marker, area.width as usize, row_style.fg(ORANGE)).0;
+            let open = self.expanded.contains(&node.path);
+            let mut name_style = row_style.fg(node.color());
+            if node.depth == 0 {
+                name_style = row_style.fg(ORANGE).add_modifier(Modifier::BOLD);
+            } else if node.is_dir && open {
+                name_style = name_style.add_modifier(Modifier::BOLD);
             }
-            let indent = " ".repeat((node.depth as usize) * 2);
-            let text = format!(" {indent}{icon}{}", node.name);
-            buf.set_stringn(area.x, y, text, area.width as usize, style);
+            if selected && focused {
+                name_style = name_style.add_modifier(Modifier::BOLD);
+            }
+            let mut pieces: Vec<(String, Style)> = Vec::new();
+            if node.depth > 0 {
+                let branch = if node.last { "└─ " } else { "├─ " };
+                pieces.push((format!("{}{branch}", node.guides), row_style.fg(GUIDE)));
+            }
+            if node.is_dir {
+                let arrow = if open { "▾ " } else { "▸ " };
+                pieces.push((arrow.to_string(), row_style.fg(if node.depth == 0 { ORANGE } else { BLUE })));
+            }
+            pieces.push((node.name.clone(), name_style));
+            for (text, style) in pieces {
+                if x >= right {
+                    break;
+                }
+                x = buf.set_stringn(x, y, text, (right - x) as usize, style).0;
+            }
         }
     }
 }
