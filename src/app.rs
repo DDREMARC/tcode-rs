@@ -11,15 +11,19 @@ use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::Line;
 use ratatui::{DefaultTerminal, Frame};
 
+use crate::editor::Editors;
 use crate::explorer::{Action, Explorer};
 use crate::term::Term;
 use crate::Msg;
 
 const EXPLORER_WIDTH: u16 = 30;
+const MIN_TERM_ROWS: u16 = 6;
+const MIN_SPLIT_ROWS: u16 = 12;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Focus {
     Explorer,
+    Editor,
     Terminal,
 }
 
@@ -33,12 +37,17 @@ struct Areas {
     bar: Rect,
     explorer: Rect,
     separator: Rect,
+    tabs: Rect,
+    editor: Rect,
+    hsep: Rect,
     term: Rect,
 }
 
 pub struct App {
     term: Term,
     explorer: Explorer,
+    editors: Editors,
+    quit_armed: bool,
     show_explorer: bool,
     focus: Focus,
     status: String,
@@ -51,7 +60,7 @@ impl App {
     pub fn new(terminal: &DefaultTerminal, root: PathBuf) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
         let size = terminal.size()?;
-        let areas = Self::layout(Rect::new(0, 0, size.width, size.height), true);
+        let areas = Self::layout(Rect::new(0, 0, size.width, size.height), true, false);
         let term = Term::spawn(areas.term.height, areas.term.width, &root, tx.clone())?;
         std::thread::spawn(move || {
             while let Ok(ev) = event::read() {
@@ -63,6 +72,8 @@ impl App {
         Ok(Self {
             term,
             explorer: Explorer::new(root),
+            editors: Editors::new(),
+            quit_armed: false,
             show_explorer: true,
             focus: Focus::Explorer,
             status: String::new(),
@@ -89,28 +100,41 @@ impl App {
         }
     }
 
-    fn layout(full: Rect, show_explorer: bool) -> Areas {
+    fn layout(full: Rect, show_explorer: bool, has_editor: bool) -> Areas {
         let [bar, body] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(full);
-        if !show_explorer || body.width < EXPLORER_WIDTH + 20 {
-            return Areas { bar, term: body, ..Default::default() };
+        let mut areas = Areas { bar, term: body, ..Default::default() };
+        if show_explorer && body.width >= EXPLORER_WIDTH + 20 {
+            let [explorer, separator, right] = Layout::horizontal([
+                Constraint::Length(EXPLORER_WIDTH),
+                Constraint::Length(1),
+                Constraint::Fill(1),
+            ])
+            .areas(body);
+            areas = Areas { bar, explorer, separator, term: right, ..Default::default() };
         }
-        let [explorer, separator, term] = Layout::horizontal([
-            Constraint::Length(EXPLORER_WIDTH),
-            Constraint::Length(1),
-            Constraint::Fill(1),
-        ])
-        .areas(body);
-        Areas { bar, explorer, separator, term }
+        if has_editor && areas.term.height >= MIN_SPLIT_ROWS {
+            let right = areas.term;
+            let term_rows = (right.height * 35 / 100).max(MIN_TERM_ROWS);
+            let [top, hsep, term] = Layout::vertical([
+                Constraint::Fill(1),
+                Constraint::Length(1),
+                Constraint::Length(term_rows),
+            ])
+            .areas(right);
+            let [tabs, editor] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(top);
+            areas = Areas { tabs, editor, hsep, term, ..areas };
+        }
+        areas
     }
 
     fn draw(&mut self, f: &mut Frame) {
-        self.areas = Self::layout(f.area(), self.show_explorer);
+        self.areas = Self::layout(f.area(), self.show_explorer, !self.editors.is_empty());
         let a = self.areas;
         self.term.resize(a.term.height, a.term.width);
 
         let mut title = vec![
             " TCode ".bold().fg(Color::Black).bg(Color::Cyan),
-            "  F2 archivos · F4 terminal · Ctrl+B ocultar · Ctrl+Q salir".fg(Color::DarkGray),
+            "  F2 archivos · F3 editor · F4 terminal · Ctrl+B ocultar · Ctrl+Q salir".fg(Color::DarkGray),
         ];
         if !self.status.is_empty() {
             title.push(format!("  {}", self.status).fg(Color::Yellow));
@@ -124,9 +148,29 @@ impl App {
                 f.buffer_mut()[(a.separator.x, y)].set_symbol("│").set_style(sep);
             }
         }
+        self.draw_editor(f);
         self.term.render(a.term, f.buffer_mut());
         if self.focus == Focus::Terminal {
             if let Some(pos) = self.term.cursor(a.term) {
+                f.set_cursor_position(pos);
+            }
+        }
+    }
+
+    fn draw_editor(&mut self, f: &mut Frame) {
+        let a = self.areas;
+        if a.editor.is_empty() {
+            return;
+        }
+        self.editors.render_tabs(a.tabs, f.buffer_mut());
+        let focused = self.focus == Focus::Editor;
+        self.editors.render(a.editor, f.buffer_mut(), focused);
+        let line = Style::default().fg(Color::Indexed(238)).bg(Color::Indexed(234));
+        for x in a.hsep.left()..a.hsep.right() {
+            f.buffer_mut()[(x, a.hsep.y)].set_symbol("─").set_style(line);
+        }
+        if focused {
+            if let Some(pos) = self.editors.cursor() {
                 f.set_cursor_position(pos);
             }
         }
@@ -137,7 +181,7 @@ impl App {
             Msg::Exit => return Flow::Quit,
             Msg::Pty(bytes) => self.term.feed(&bytes),
             Msg::Input(Event::Key(k)) if k.kind != KeyEventKind::Release => return self.on_key(k),
-            Msg::Input(Event::Paste(s)) => self.term.paste(&s),
+            Msg::Input(Event::Paste(s)) => self.on_paste(&s),
             Msg::Input(Event::Mouse(m)) => self.on_mouse(m),
             Msg::Input(_) => {}
         }
@@ -154,27 +198,87 @@ impl App {
         self.focus = focus;
     }
 
+    fn on_paste(&mut self, text: &str) {
+        match self.editors.active_mut() {
+            Some(editor) if self.focus == Focus::Editor => editor.insert_text(text),
+            _ => self.term.paste(text),
+        }
+    }
+
     fn on_action(&mut self, action: Action) {
         if let Action::Open(path) = action {
-            let rel = path.strip_prefix(self.explorer.root()).unwrap_or(&path);
-            self.status = format!("{} (el editor llega en el próximo paso)", rel.display());
+            match self.editors.open(&path) {
+                Ok(()) => self.focus = Focus::Editor,
+                Err(reason) => {
+                    let rel = path.strip_prefix(self.explorer.root()).unwrap_or(&path);
+                    self.status = format!("No se abrió {}: {reason}", rel.display());
+                }
+            }
         }
+    }
+
+    fn focus_editor(&mut self) {
+        if self.editors.is_empty() {
+            self.status = "No hay archivos abiertos".into();
+        } else {
+            self.set_focus(Focus::Editor);
+        }
+    }
+
+    fn save(&mut self) {
+        self.status = match self.editors.save_active() {
+            Ok(name) => format!("Guardado: {name}"),
+            Err(e) => format!("Error al guardar: {e}"),
+        };
+    }
+
+    fn close_tab(&mut self) {
+        if let Some(msg) = self.editors.close_active() {
+            self.status = msg.into();
+        } else if self.editors.is_empty() {
+            self.set_focus(Focus::Explorer);
+        }
+    }
+
+    fn request_quit(&mut self) -> Flow {
+        if self.editors.any_modified() && !self.quit_armed {
+            self.quit_armed = true;
+            self.status = "Hay cambios sin guardar: Ctrl+Q otra vez para salir".into();
+            return Flow::Continue;
+        }
+        Flow::Quit
     }
 
     fn on_key(&mut self, k: KeyEvent) -> Flow {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+        let in_editor = self.focus == Focus::Editor;
+        if !(ctrl && k.code == KeyCode::Char('w')) {
+            self.editors.disarm();
+        }
+        if !(ctrl && k.code == KeyCode::Char('q')) {
+            self.quit_armed = false;
+        }
+        self.status.clear();
         match k.code {
-            KeyCode::Char('q') if ctrl => return Flow::Quit,
+            KeyCode::Char('q') if ctrl => return self.request_quit(),
             KeyCode::F(2) => self.set_focus(Focus::Explorer),
+            KeyCode::F(3) => self.focus_editor(),
             KeyCode::F(4) => self.set_focus(Focus::Terminal),
             KeyCode::Char('b') if ctrl => {
                 self.show_explorer = !self.show_explorer;
                 self.set_focus(if self.show_explorer { Focus::Explorer } else { Focus::Terminal });
             }
+            KeyCode::Char('s') if ctrl && in_editor => self.save(),
+            KeyCode::Char('w') if ctrl && in_editor => self.close_tab(),
             _ if self.focus == Focus::Explorer => {
                 let action = self.explorer.key(k);
                 self.on_action(action);
+            }
+            _ if in_editor => {
+                if let Some(editor) = self.editors.active_mut() {
+                    editor.key(k);
+                }
             }
             KeyCode::PageUp if shift => self.term.scroll(10),
             KeyCode::PageDown if shift => self.term.scroll(-10),
@@ -187,7 +291,21 @@ impl App {
         let pos = Position::new(m.column, m.row);
         let in_explorer = self.areas.explorer.contains(pos);
         let in_term = self.areas.term.contains(pos);
+        let in_tabs = self.areas.tabs.contains(pos);
+        let in_editor = self.areas.editor.contains(pos);
         match m.kind {
+            MouseEventKind::Down(MouseButton::Left) if in_tabs => {
+                if let Some(i) = self.editors.tab_at(m.column) {
+                    self.editors.activate(i);
+                    self.set_focus(Focus::Editor);
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) if in_editor => {
+                self.set_focus(Focus::Editor);
+                self.editors.mouse_down(m.column, m.row);
+            }
+            MouseEventKind::Drag(MouseButton::Left) => self.editors.mouse_drag(m.column, m.row),
+            MouseEventKind::Up(MouseButton::Left) => self.editors.mouse_up(),
             MouseEventKind::Down(MouseButton::Left) if in_explorer => {
                 self.set_focus(Focus::Explorer);
                 let action = self.explorer.click(m.row - self.areas.explorer.y);
@@ -198,6 +316,8 @@ impl App {
                 let up = m.kind == MouseEventKind::ScrollUp;
                 if in_explorer {
                     self.explorer.scroll(if up { -3 } else { 3 });
+                } else if in_editor {
+                    self.editors.scroll(if up { -3 } else { 3 });
                 } else if in_term && self.term.alternate() {
                     let code = if up { KeyCode::Up } else { KeyCode::Down };
                     for _ in 0..3 {
