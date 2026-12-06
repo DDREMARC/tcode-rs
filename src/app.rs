@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
 use anyhow::Result;
@@ -14,7 +14,8 @@ use ratatui::{DefaultTerminal, Frame};
 use crate::about::{About, Welcome};
 use crate::clipboard::Clipboard;
 use crate::editor::Editors;
-use crate::explorer::{Action, Explorer};
+use crate::explorer::{Action, Ask, Explorer};
+use crate::files::Files;
 use crate::layout::{Areas, PaneEvent, Panes};
 use crate::prefs::Prefs;
 use crate::projects::{Outcome, Places, ProjectStore, ProjectsScreen};
@@ -24,7 +25,7 @@ use crate::term::Term;
 use crate::theme::Theme;
 use crate::Msg;
 
-const HINTS: [(&str, &str); 9] = [
+const HINTS: &[(&str, &str)] = &[
     ("F1", "ayuda"),
     ("F2", "archivos"),
     ("F3", "editor"),
@@ -33,6 +34,28 @@ const HINTS: [(&str, &str); 9] = [
     ("F7", "ejecutar"),
     ("F8", "terminal"),
     ("F9", "tema"),
+    ("Ctrl+Q", "salir"),
+];
+
+const EXPLORER_HINTS: &[(&str, &str)] = &[
+    ("n", "archivo"),
+    ("N", "carpeta"),
+    ("R", "renombrar"),
+    ("Supr", "borrar"),
+    ("/", "buscar"),
+    ("r", "recargar"),
+    ("F3", "editor"),
+    ("F4", "terminal"),
+    ("Ctrl+Q", "salir"),
+];
+
+const EDITOR_HINTS: &[(&str, &str)] = &[
+    ("Ctrl+S", "guardar"),
+    ("Ctrl+F", "buscar"),
+    ("Ctrl+W", "cerrar"),
+    ("F7", "ejecutar"),
+    ("F2", "archivos"),
+    ("F4", "terminal"),
     ("Ctrl+Q", "salir"),
 ];
 
@@ -46,6 +69,11 @@ enum Focus {
 enum Flow {
     Continue,
     Quit,
+}
+
+enum Modal {
+    Input { ask: Ask, text: String },
+    Confirm(PathBuf),
 }
 
 pub struct App {
@@ -65,6 +93,8 @@ pub struct App {
     rx: Receiver<Msg>,
     splash: Option<Splash>,
     about: About,
+    modal: Option<Modal>,
+    last_find: String,
     dirty: bool,
 }
 
@@ -113,6 +143,8 @@ impl App {
             rx,
             splash: Some(splash),
             about: About::new(),
+            modal: None,
+            last_find: String::new(),
             dirty: true,
         })
     }
@@ -157,7 +189,12 @@ impl App {
     fn hint_spans(&self) -> Vec<Span<'static>> {
         let theme = &self.theme;
         let mut spans = vec![Span::raw("  ")];
-        for (i, (key, label)) in HINTS.iter().enumerate() {
+        let hints = match self.focus {
+            Focus::Explorer => EXPLORER_HINTS,
+            Focus::Editor if !self.editors.is_empty() => EDITOR_HINTS,
+            _ => HINTS,
+        };
+        for (i, (key, label)) in hints.iter().enumerate() {
             if i > 0 {
                 spans.push(Span::styled(" · ", Style::default().fg(theme.guide)));
             }
@@ -175,7 +212,9 @@ impl App {
             let style = Style::default().fg(theme.main).add_modifier(Modifier::BOLD);
             spans.push(Span::styled(format!(" {} ", name.to_string_lossy()), style));
         }
-        if self.status.is_empty() {
+        if let Some(text) = self.prompt_text() {
+            spans.push(Span::styled(format!("  {text}"), Style::default().fg(theme.main).add_modifier(Modifier::BOLD)));
+        } else if self.status.is_empty() {
             spans.extend(self.hint_spans());
         } else {
             spans.push(Span::styled(format!("  {}", self.status), Style::default().fg(theme.warn)));
@@ -412,14 +451,124 @@ impl App {
     }
 
     fn on_action(&mut self, action: Action) {
-        if let Action::Open(path) = action {
-            match self.editors.open(&path) {
+        match action {
+            Action::None => {}
+            Action::Open(path) => match self.editors.open(&path) {
                 Ok(()) => self.focus = Focus::Editor,
                 Err(reason) => {
                     let rel = path.strip_prefix(self.explorer.root()).unwrap_or(&path);
                     self.status = format!("No se abrió {}: {reason}", rel.display());
                 }
+            },
+            Action::Ask(ask) => self.ask(ask),
+        }
+    }
+
+    fn ask(&mut self, ask: Ask) {
+        let modal = match ask {
+            Ask::Delete(path) => Modal::Confirm(path),
+            Ask::Rename(ref path) => Modal::Input { text: Files::name_of(path), ask },
+            Ask::FindInFile => Modal::Input { text: self.last_find.clone(), ask },
+            other => Modal::Input { ask: other, text: String::new() },
+        };
+        self.modal = Some(modal);
+    }
+
+    fn prompt_text(&self) -> Option<String> {
+        match self.modal.as_ref()? {
+            Modal::Input { ask, text } => Some(format!("{} {text}▏", ask.label())),
+            Modal::Confirm(path) => Some(format!("¿Borrar {}? s = sí · n = no", Files::name_of(path))),
+        }
+    }
+
+    fn on_modal_key(&mut self, k: KeyEvent) {
+        let Some(modal) = self.modal.take() else { return };
+        let typed = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match modal {
+            Modal::Input { ask, mut text } => match k.code {
+                KeyCode::Enter => self.commit(ask, text),
+                KeyCode::Esc => self.status = "Cancelado".into(),
+                KeyCode::Backspace => {
+                    text.pop();
+                    self.modal = Some(Modal::Input { ask, text });
+                }
+                KeyCode::Char(c) if typed => {
+                    text.push(c);
+                    self.modal = Some(Modal::Input { ask, text });
+                }
+                _ => self.modal = Some(Modal::Input { ask, text }),
+            },
+            Modal::Confirm(path) => match k.code {
+                KeyCode::Char('s' | 'S' | 'y' | 'Y') => self.delete(&path),
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => self.status = "Cancelado".into(),
+                _ => self.modal = Some(Modal::Confirm(path)),
+            },
+        }
+    }
+
+    fn commit(&mut self, ask: Ask, text: String) {
+        match ask {
+            Ask::NewFile(dir) => match Files::create_file(&dir, &text) {
+                Ok(path) => {
+                    self.explorer.reveal(&path);
+                    self.on_action(Action::Open(path));
+                }
+                Err(e) => self.status = e,
+            },
+            Ask::NewDir(dir) => match Files::create_dir(&dir, &text) {
+                Ok(path) => {
+                    self.explorer.reveal(&path);
+                    self.status = format!("Carpeta creada: {}", Files::name_of(&path));
+                }
+                Err(e) => self.status = e,
+            },
+            Ask::Rename(path) => self.rename(&path, &text),
+            Ask::Search => {
+                self.status = match self.explorer.find(&text) {
+                    Ok(found) => format!("Coincidencia {found}"),
+                    Err(e) => e,
+                }
             }
+            Ask::FindInFile => self.find_in_file(text),
+            Ask::Delete(_) => {}
+        }
+    }
+
+    fn find_in_file(&mut self, text: String) {
+        let Some(editor) = self.editors.active_mut() else { return };
+        self.status = match editor.find_next(&text) {
+            Some((line, count)) => format!("Línea {line} · {count} coincidencias · Ctrl+F y Enter para la siguiente"),
+            None => format!("Sin coincidencias para {text}"),
+        };
+        self.last_find = text;
+        self.focus = Focus::Editor;
+    }
+
+    fn rename(&mut self, path: &Path, name: &str) {
+        if self.editors.has_under(path) {
+            self.status = "Cierra la pestaña de ese archivo antes de renombrar".into();
+            return;
+        }
+        match Files::rename(path, name) {
+            Ok(target) => {
+                self.explorer.reveal(&target);
+                self.status = format!("Renombrado a {}", Files::name_of(&target));
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    fn delete(&mut self, path: &Path) {
+        if self.editors.has_under(path) {
+            self.status = "Cierra las pestañas de ese archivo antes de borrar".into();
+            return;
+        }
+        match Files::delete(path) {
+            Ok(()) => {
+                self.explorer.refresh();
+                self.status = format!("Borrado {}", Files::name_of(path));
+            }
+            Err(e) => self.status = e,
         }
     }
 
@@ -507,6 +656,10 @@ impl App {
         if self.about.visible() {
             return self.on_about_key(k);
         }
+        if self.modal.is_some() {
+            self.on_modal_key(k);
+            return Flow::Continue;
+        }
         if k.code == KeyCode::F(1) {
             self.about.toggle();
             return Flow::Continue;
@@ -524,6 +677,7 @@ impl App {
             KeyCode::F(9) => self.cycle_theme(),
             KeyCode::Char('b') if ctrl => self.toggle_explorer(),
             KeyCode::Char('s') if ctrl && in_editor => self.save(),
+            KeyCode::Char('f') if ctrl && in_editor && !self.editors.is_empty() => self.ask(Ask::FindInFile),
             KeyCode::Char('w') if ctrl && in_editor => self.close_tab(),
             KeyCode::F(7) => self.run_file(),
             KeyCode::Char('c') if ctrl && in_editor => self.copy(false),

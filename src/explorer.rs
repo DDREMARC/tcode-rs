@@ -11,6 +11,29 @@ use crate::theme::Theme;
 const HIDDEN: &[&str] = &[
     ".git", "__pycache__", ".venv", "node_modules", ".mypy_cache", ".idea", "target",
 ];
+const SEARCH_LIMIT: usize = 5000;
+
+fn collect_matches(dir: &Path, query: &str, out: &mut Vec<PathBuf>) {
+    let Ok(read) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<std::fs::DirEntry> = read.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        if out.len() >= SEARCH_LIMIT {
+            return;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if HIDDEN.contains(&name.as_str()) {
+            continue;
+        }
+        let path = entry.path();
+        if name.to_lowercase().contains(query) {
+            out.push(path.clone());
+        }
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            collect_matches(&path, query, out);
+        }
+    }
+}
 
 struct Node {
     path: PathBuf,
@@ -46,6 +69,36 @@ impl Node {
 pub enum Action {
     None,
     Open(PathBuf),
+    Ask(Ask),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    NewFile(PathBuf),
+    NewDir(PathBuf),
+    Rename(PathBuf),
+    Delete(PathBuf),
+    Search,
+    FindInFile,
+}
+
+impl Ask {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Ask::NewFile(_) => "Nuevo archivo:",
+            Ask::NewDir(_) => "Nueva carpeta:",
+            Ask::Rename(_) => "Renombrar a:",
+            Ask::Delete(_) => "Borrar:",
+            Ask::Search => "Buscar archivo:",
+            Ask::FindInFile => "Buscar en el archivo:",
+        }
+    }
+}
+
+struct Search {
+    query: String,
+    hits: Vec<PathBuf>,
+    at: usize,
 }
 
 pub struct Explorer {
@@ -55,6 +108,7 @@ pub struct Explorer {
     selected: usize,
     offset: usize,
     height: usize,
+    search: Option<Search>,
 }
 
 impl Explorer {
@@ -66,6 +120,7 @@ impl Explorer {
             selected: 0,
             offset: 0,
             height: 1,
+            search: None,
         };
         ex.refresh();
         ex
@@ -73,6 +128,65 @@ impl Explorer {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn reveal(&mut self, target: &Path) {
+        let mut dir = target.parent();
+        while let Some(d) = dir.filter(|d| d.starts_with(&self.root)) {
+            self.expanded.insert(d.to_path_buf());
+            dir = d.parent();
+        }
+        self.refresh();
+        if let Some(i) = self.nodes.iter().position(|n| n.path == target) {
+            self.selected = i;
+        }
+        self.clamp();
+    }
+
+    pub fn find(&mut self, query: &str) -> Result<String, String> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Err("Escribe algo para buscar".into());
+        }
+        let previous = self.search.take().filter(|s| s.query == query && !s.hits.is_empty());
+        let (hits, at) = match previous {
+            Some(s) => {
+                let at = (s.at + 1) % s.hits.len();
+                (s.hits, at)
+            }
+            None => {
+                let mut hits = Vec::new();
+                collect_matches(&self.root, &query, &mut hits);
+                if hits.is_empty() {
+                    return Err(format!("Sin coincidencias para {query}"));
+                }
+                (hits, 0)
+            }
+        };
+        let target = hits[at].clone();
+        let total = hits.len();
+        self.search = Some(Search { query, hits, at });
+        self.reveal(&target);
+        let shown = target.strip_prefix(&self.root).unwrap_or(&target).display().to_string();
+        Ok(format!("{}/{total}  {shown}", at + 1))
+    }
+
+    pub fn target_dir(&self) -> PathBuf {
+        let node = &self.nodes[self.selected];
+        if node.is_dir {
+            node.path.clone()
+        } else {
+            node.path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.root.clone())
+        }
+    }
+
+    fn selected_ask(&self, build: fn(PathBuf) -> Ask) -> Action {
+        let node = &self.nodes[self.selected];
+        if node.depth == 0 {
+            Action::None
+        } else {
+            Action::Ask(build(node.path.clone()))
+        }
     }
 
     pub fn refresh(&mut self) {
@@ -184,6 +298,11 @@ impl Explorer {
             KeyCode::Home => self.select(0),
             KeyCode::End => self.select(isize::MAX / 2),
             KeyCode::Char('r') => self.refresh(),
+            KeyCode::Char('n') => return Action::Ask(Ask::NewFile(self.target_dir())),
+            KeyCode::Char('N') => return Action::Ask(Ask::NewDir(self.target_dir())),
+            KeyCode::Char('R') => return self.selected_ask(Ask::Rename),
+            KeyCode::Delete => return self.selected_ask(Ask::Delete),
+            KeyCode::Char('/') => return Action::Ask(Ask::Search),
             KeyCode::Right | KeyCode::Char('l') => {
                 let n = &self.nodes[self.selected];
                 if n.is_dir && self.expanded.contains(&n.path) {
@@ -266,5 +385,27 @@ impl Explorer {
                 x = buf.set_stringn(x, y, text, (right - x) as usize, style).0;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_expands_folders_and_cycles_matches() {
+        let root = std::env::temp_dir().join(format!("tcode-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::write(root.join("a/b/clave.txt"), "").unwrap();
+        std::fs::write(root.join("a/clave2.md"), "").unwrap();
+        let mut ex = Explorer::new(root.clone());
+        assert!(ex.find("CLAVE").unwrap().starts_with("1/2"));
+        assert_eq!(ex.nodes[ex.selected].name, "clave.txt");
+        assert!(ex.find("clave").unwrap().starts_with("2/2"));
+        assert_eq!(ex.nodes[ex.selected].name, "clave2.md");
+        assert!(ex.find("clave").unwrap().starts_with("1/2"));
+        assert!(ex.find("nada").is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

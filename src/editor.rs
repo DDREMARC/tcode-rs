@@ -428,6 +428,52 @@ impl Editor {
         self.undo.push(edit);
     }
 
+    fn folded(text: &str) -> Vec<char> {
+        text.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect()
+    }
+
+    fn matches_in(hay: &[char], needle: &[char], from: usize) -> Option<usize> {
+        (from..=hay.len().saturating_sub(needle.len()))
+            .find(|&i| hay.len() >= needle.len() && hay[i..i + needle.len()] == *needle)
+    }
+
+    pub fn find_next(&mut self, query: &str) -> Option<(usize, usize)> {
+        let needle = Self::folded(query);
+        if needle.is_empty() {
+            return None;
+        }
+        let total = self.lines.len();
+        let (start, col) = self.cursor;
+        for step in 0..=total {
+            let line = (start + step) % total;
+            let hay = Self::folded(&self.lines[line]);
+            let from = if step == 0 { col } else { 0 };
+            if let Some(at) = Self::matches_in(&hay, &needle, from) {
+                self.anchor = Some((line, at));
+                self.cursor = (line, at + needle.len());
+                self.want = self.cursor.1;
+                self.typing = false;
+                self.follow = true;
+                let count = self
+                    .lines
+                    .iter()
+                    .map(|l| {
+                        let hay = Self::folded(l);
+                        let mut n = 0;
+                        let mut i = 0;
+                        while let Some(at) = Self::matches_in(&hay, &needle, i) {
+                            n += 1;
+                            i = at + needle.len();
+                        }
+                        n
+                    })
+                    .sum();
+                return Some((line + 1, count));
+            }
+        }
+        None
+    }
+
     fn move_to(&mut self, pos: Pos, extend: bool, keep_want: bool) {
         if extend {
             self.anchor.get_or_insert(self.cursor);
@@ -935,6 +981,10 @@ impl Editors {
         self.items.iter().any(Editor::modified)
     }
 
+    pub fn has_under(&self, path: &Path) -> bool {
+        self.items.iter().any(|e| e.path().starts_with(path))
+    }
+
     pub fn active_mut(&mut self) -> Option<&mut Editor> {
         self.items.get_mut(self.active)
     }
@@ -1050,5 +1100,23 @@ impl Editors {
             self.hits.push((i, x, end));
             x = end;
         }
+    }
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::*;
+
+    #[test]
+    fn find_next_selects_and_wraps() {
+        let path = std::env::temp_dir().join(format!("tcode-find-text-{}.txt", std::process::id()));
+        std::fs::write(&path, "uno Hola\ndos\nhola tres\n").unwrap();
+        let mut editor = Editor::open(&path, "base16-ocean.dark").unwrap();
+        assert_eq!(editor.find_next("HOLA"), Some((1, 2)));
+        assert_eq!(editor.selected_text().as_deref(), Some("Hola"));
+        assert_eq!(editor.find_next("hola"), Some((3, 2)));
+        assert_eq!(editor.find_next("hola"), Some((1, 2)));
+        assert_eq!(editor.find_next("nada"), None);
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -3,6 +3,7 @@ mod app;
 mod clipboard;
 mod editor;
 mod explorer;
+mod files;
 mod layout;
 mod prefs;
 mod projects;
