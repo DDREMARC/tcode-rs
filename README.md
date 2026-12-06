@@ -43,3 +43,7 @@ Los archivos están en `~/.config/tcode/` (en Windows, `%APPDATA%\tcode\`).
 
 - `logo.txt`: el dibujo del logo; la línea `colors:` define los colores.
 - `state.json`: agrega `"icons": false` dentro de `"ui"` si no usas una [Nerd Font](https://www.nerdfonts.com) y ves cuadritos.
+
+## Licencia
+
+[MIT](LICENSE) © 2026 DDREMARC
