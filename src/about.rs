@@ -57,8 +57,8 @@ impl About {
             .collect()
     }
 
-    fn content(theme: &Theme) -> Vec<Line<'static>> {
-        let mut lines = Logo::lines(theme);
+    fn content(area: Rect, theme: &Theme) -> Vec<Line<'static>> {
+        let mut lines = Logo::lines(area, 21);
         lines.push(Line::raw(""));
         lines.push(Logo::tagline(theme));
         lines.push(Logo::version(theme));
@@ -70,7 +70,8 @@ impl About {
 
     pub fn render(&self, area: Rect, buf: &mut Buffer, theme: &Theme) {
         Clear.render(area, buf);
-        let head = Self::content(theme);
+        let room = Rect::new(0, 0, MAX_WIDTH.min(area.width).saturating_sub(2), area.height);
+        let head = Self::content(room, theme);
         let keys = Self::key_lines(theme);
         let height = ((head.len() + keys.len()) as u16 + 2).min(area.height);
         let width = MAX_WIDTH.min(area.width);
@@ -81,7 +82,7 @@ impl About {
             height,
         );
         Clear.render(rect, buf);
-        let block = theme.frame(" Acerca de ", true);
+        let block = theme.frame(" Acerca de · Esc cierra ", true);
         let inner = block.inner(rect);
         block.render(rect, buf);
         let head_height = head.len() as u16;
@@ -97,19 +98,11 @@ pub struct Welcome;
 
 impl Welcome {
     pub fn render(area: Rect, buf: &mut Buffer, theme: &Theme) {
-        let colors = [theme.main, theme.agent, theme.advisor, theme.done, theme.main];
-        let mark: Vec<Span<'static>> = "TCode"
-            .chars()
-            .zip(colors)
-            .map(|(c, color)| Span::styled(c.to_string(), Style::default().fg(color).add_modifier(Modifier::BOLD)))
-            .collect();
         let dim = Style::default().fg(theme.dim);
-        let lines = vec![
-            Line::from(mark),
-            Line::raw(""),
-            Line::styled("F2 explorador · Enter abre un archivo", dim),
-            Line::styled("F6 proyectos · F7 ejecutar · F9 tema", dim),
-        ];
+        let mut lines = Logo::lines(area, 4);
+        lines.push(Line::raw(""));
+        lines.push(Line::styled("F2 explorador · Enter abre un archivo", dim));
+        lines.push(Line::styled("F6 proyectos · F7 ejecutar · F9 tema", dim));
         let height = (lines.len() as u16).min(area.height);
         let top = area.y + (area.height - height) / 2;
         Paragraph::new(lines).alignment(Alignment::Center).render(Rect::new(area.x, top, area.width, height), buf);

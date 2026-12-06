@@ -18,9 +18,9 @@ use crate::explorer::{Action, Ask, Explorer};
 use crate::files::Files;
 use crate::layout::{Areas, PaneEvent, Panes};
 use crate::prefs::Prefs;
-use crate::projects::{Outcome, Places, ProjectStore, ProjectsScreen};
+use crate::projects::{Json, Outcome, Places, ProjectStore, ProjectsScreen};
 use crate::runner;
-use crate::splash::Splash;
+use crate::splash::{Logo, Splash};
 use crate::term::Term;
 use crate::theme::Theme;
 use crate::Msg;
@@ -107,6 +107,10 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let places = Places::detect();
         let store = ProjectStore::at_default(places.home());
+        if let Some(dir) = store.dir() {
+            Logo::init(dir);
+        }
+        let icons = store.ui().and_then(|ui| ui.get("icons").cloned()) != Some(Json::Bool(false));
         let prefs = Prefs::from_json(store.ui().as_ref());
         let theme = Theme::by_name(&prefs.theme);
         let mut panes = Panes::new(prefs.sizes);
@@ -128,7 +132,7 @@ impl App {
         });
         Ok(Self {
             term,
-            explorer: Explorer::new(root),
+            explorer: Explorer::new(root).with_icons(icons),
             editors: Editors::new(theme.syntect),
             projects,
             project,
@@ -186,7 +190,7 @@ impl App {
         }
     }
 
-    fn hint_spans(&self) -> Vec<Span<'static>> {
+    fn hint_spans(&self, room: usize) -> Vec<Span<'static>> {
         let theme = &self.theme;
         let mut spans = vec![Span::raw("  ")];
         let hints = match self.focus {
@@ -194,7 +198,14 @@ impl App {
             Focus::Editor if !self.editors.is_empty() => EDITOR_HINTS,
             _ => HINTS,
         };
-        for (i, (key, label)) in hints.iter().enumerate() {
+        let essential = [("F1", "ayuda"), ("Ctrl+Q", "salir")];
+        let rest = hints.iter().filter(|h| h.0 != "F1" && h.0 != "Ctrl+Q");
+        let mut used = 2;
+        for (i, (key, label)) in essential.iter().chain(rest).enumerate() {
+            used += key.chars().count() + label.chars().count() + if i > 0 { 4 } else { 1 };
+            if used > room {
+                break;
+            }
             if i > 0 {
                 spans.push(Span::styled(" · ", Style::default().fg(theme.guide)));
             }
@@ -215,7 +226,8 @@ impl App {
         if let Some(text) = self.prompt_text() {
             spans.push(Span::styled(format!("  {text}"), Style::default().fg(theme.main).add_modifier(Modifier::BOLD)));
         } else if self.status.is_empty() {
-            spans.extend(self.hint_spans());
+            let taken: usize = spans.iter().map(Span::width).sum();
+            spans.extend(self.hint_spans((bar.width as usize).saturating_sub(taken)));
         } else {
             spans.push(Span::styled(format!("  {}", self.status), Style::default().fg(theme.warn)));
         }
@@ -253,6 +265,14 @@ impl App {
         let tabs = Rect::new(a.editor.x + 2, a.editor.y, a.editor.width.saturating_sub(4), 1);
         self.editors.render_tabs(tabs, f.buffer_mut(), &self.theme);
         self.editors.render(a.editor_inner, f.buffer_mut(), focused, &self.theme);
+        if let Some((line, column)) = self.editors.position() {
+            let text = format!(" Ln {line}, Col {column} ");
+            let width = text.len() as u16;
+            if a.editor.width > width + 4 {
+                let style = Style::default().fg(if focused { self.theme.main } else { self.theme.dim });
+                f.buffer_mut().set_string(a.editor.right() - width - 2, a.editor.bottom() - 1, text, style);
+            }
+        }
         if focused {
             if let Some(pos) = self.editors.cursor() {
                 f.set_cursor_position(pos);
@@ -273,7 +293,8 @@ impl App {
 
     fn handle(&mut self, msg: Msg) -> Flow {
         match msg {
-            Msg::Exit => return Flow::Quit,
+            Msg::Exit if !self.editors.any_modified() => return Flow::Quit,
+            Msg::Exit => self.status = "La terminal se cerró y hay cambios sin guardar: guarda y sal con Ctrl+Q".into(),
             Msg::Pty(bytes) => self.term.feed(&bytes),
             Msg::Tick => self.on_tick(),
             Msg::Loaded => self.on_loaded(),
@@ -348,6 +369,12 @@ impl App {
     }
 
     fn on_paste(&mut self, text: &str) {
+        if let Some(modal) = &mut self.modal {
+            if let Modal::Input { text: buffer, .. } = modal {
+                buffer.extend(text.lines().next().unwrap_or("").chars().filter(|c| !c.is_control()));
+            }
+            return;
+        }
         if self.projects.visible() {
             self.projects.paste(text);
             return;
@@ -406,7 +433,7 @@ impl App {
         let root = path.canonicalize().unwrap_or(path);
         let _ = self.projects.remember(&root);
         self.enter_folder(&root);
-        self.explorer = Explorer::new(root.clone());
+        self.explorer = Explorer::new(root.clone()).with_icons(self.explorer.icons());
         self.editors = Editors::new(self.theme.syntect);
         self.project = Some(root);
         self.projects.hide();
@@ -483,7 +510,8 @@ impl App {
 
     fn on_modal_key(&mut self, k: KeyEvent) {
         let Some(modal) = self.modal.take() else { return };
-        let typed = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let typed = k.modifiers.contains(KeyModifiers::CONTROL) == k.modifiers.contains(KeyModifiers::ALT)
+            || !k.modifiers.contains(KeyModifiers::CONTROL);
         match modal {
             Modal::Input { ask, mut text } => match k.code {
                 KeyCode::Enter => self.commit(ask, text),
@@ -499,6 +527,7 @@ impl App {
                 _ => self.modal = Some(Modal::Input { ask, text }),
             },
             Modal::Confirm(path) => match k.code {
+                _ if !typed => self.modal = Some(Modal::Confirm(path)),
                 KeyCode::Char('s' | 'S' | 'y' | 'Y') => self.delete(&path),
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => self.status = "Cancelado".into(),
                 _ => self.modal = Some(Modal::Confirm(path)),
@@ -511,7 +540,9 @@ impl App {
             Ask::NewFile(dir) => match Files::create_file(&dir, &text) {
                 Ok(path) => {
                     self.explorer.reveal(&path);
+                    let name = Files::name_of(&path);
                     self.on_action(Action::Open(path));
+                    self.status = format!("Creado {name}: ya estás en el editor · F2 vuelve a archivos");
                 }
                 Err(e) => self.status = e,
             },
@@ -640,7 +671,7 @@ impl App {
     }
 
     fn on_key(&mut self, k: KeyEvent) -> Flow {
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL) && !k.modifiers.contains(KeyModifiers::ALT);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let in_editor = self.focus == Focus::Editor;
         if !(ctrl && k.code == KeyCode::Char('w')) {
@@ -683,10 +714,11 @@ impl App {
             KeyCode::Char('c') if ctrl && in_editor => self.copy(false),
             KeyCode::Char('x') if ctrl && in_editor => self.copy(true),
             KeyCode::Char('v') if ctrl && self.focus != Focus::Explorer => self.paste_clipboard(),
-            _ if self.focus == Focus::Explorer => {
+            _ if self.focus == Focus::Explorer && !self.panes.areas().explorer.is_empty() => {
                 let action = self.explorer.key(k);
                 self.on_action(action);
             }
+            _ if self.focus == Focus::Explorer => {}
             _ if in_editor => {
                 if let Some(editor) = self.editors.active_mut() {
                     editor.key(k);
@@ -700,6 +732,9 @@ impl App {
     }
 
     fn on_mouse(&mut self, m: MouseEvent) {
+        if self.modal.is_some() {
+            return;
+        }
         if self.about.visible() {
             if matches!(m.kind, MouseEventKind::Down(_)) {
                 self.about.hide();

@@ -1,11 +1,12 @@
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 
@@ -24,32 +25,101 @@ const BAR_WIDTH: usize = 32;
 const CAP_UNLOADED: f64 = 0.95;
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-const GLYPHS: [[&str; 5]; 5] = [
-    ["█████", "  █  ", "  █  ", "  █  ", "  █  "],
-    [" ████", "█    ", "█    ", "█    ", " ████"],
-    ["     ", " ███ ", "█   █", "█   █", " ███ "],
-    ["    █", " ████", "█   █", "█   █", " ████"],
-    ["     ", " ███ ", "█████", "█    ", " ████"],
-];
+const ART: &str = "\
+████████╗       ██████╗ ██████╗ ██████╗ ███████╗
+╚══██╔══╝      ██╔════╝██╔═══██╗██╔══██╗██╔════╝
+   ██║   █████╗██║     ██║   ██║██║  ██║█████╗
+   ██║   ╚════╝██║     ██║   ██║██║  ██║██╔══╝
+   ██║         ╚██████╗╚██████╔╝██████╔╝███████╗
+   ╚═╝          ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝";
+const COLORS: [u32; 6] = [0xFFB86B, 0xFFA357, 0xF78F4A, 0xE6845D, 0xD96C3B, 0xB8552E];
+const LOGO_FILE: &str = "logo.txt";
 
-pub struct Logo;
+static CUSTOM: OnceLock<Logo> = OnceLock::new();
+
+pub struct Logo {
+    art: Vec<String>,
+    colors: Vec<Color>,
+}
 
 impl Logo {
-    pub fn lines(theme: &Theme) -> Vec<Line<'static>> {
-        let colors = [theme.main, theme.agent, theme.advisor, theme.done, theme.main];
-        (0..5)
-            .map(|row| {
-                let mut spans = Vec::new();
-                for (i, glyph) in GLYPHS.iter().enumerate() {
-                    if i > 0 {
-                        spans.push(Span::raw(" "));
+    fn builtin() -> Self {
+        Self {
+            art: ART.lines().map(str::to_string).collect(),
+            colors: COLORS.iter().map(|v| Color::from_u32(*v)).collect(),
+        }
+    }
+
+    fn parse(text: &str) -> Self {
+        let mut logo = Self::builtin();
+        let mut art = Vec::new();
+        for line in text.lines() {
+            match line.strip_prefix("colors:") {
+                Some(list) => {
+                    let colors: Vec<Color> = list.split_whitespace().filter_map(Self::color).collect();
+                    if !colors.is_empty() {
+                        logo.colors = colors;
                     }
-                    let style = Style::default().fg(colors[i]).add_modifier(Modifier::BOLD);
-                    spans.push(Span::styled(glyph[row], style));
                 }
-                Line::from(spans)
+                None => art.push(line.trim_end().to_string()),
+            }
+        }
+        while art.last().is_some_and(String::is_empty) {
+            art.pop();
+        }
+        if !art.is_empty() {
+            logo.art = art;
+        }
+        logo
+    }
+
+    fn color(text: &str) -> Option<Color> {
+        let hex = text.strip_prefix('#').filter(|h| h.len() == 6)?;
+        u32::from_str_radix(hex, 16).ok().map(Color::from_u32)
+    }
+
+    fn template() -> String {
+        let colors: Vec<String> = COLORS.iter().map(|c| format!("#{c:06X}")).collect();
+        format!("colors: {}\n{ART}\n", colors.join(" "))
+    }
+
+    pub fn init(dir: &Path) {
+        let path = dir.join(LOGO_FILE);
+        if !path.exists() {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::write(&path, Self::template());
+        }
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let _ = CUSTOM.set(Self::parse(&text));
+        }
+    }
+
+    fn current() -> &'static Logo {
+        CUSTOM.get_or_init(Logo::builtin)
+    }
+
+    fn painted(&self) -> Vec<Line<'static>> {
+        let width = self.art.iter().map(|l| Line::raw(l.as_str()).width()).max().unwrap_or(0);
+        self.art
+            .iter()
+            .enumerate()
+            .map(|(row, text)| {
+                let color = self.colors[row * self.colors.len() / self.art.len()];
+                let pad = width - Line::raw(text.as_str()).width();
+                Line::styled(format!("{text}{}", " ".repeat(pad)), Style::default().fg(color).add_modifier(Modifier::BOLD))
             })
             .collect()
+    }
+
+    pub fn lines(area: Rect, spare: u16) -> Vec<Line<'static>> {
+        let logo = Self::current();
+        let full = logo.painted();
+        let fits = full.iter().all(|l| l.width() <= area.width as usize) && full.len() as u16 + spare <= area.height;
+        if fits {
+            return full;
+        }
+        let style = Style::default().fg(logo.colors[logo.colors.len() / 2]).add_modifier(Modifier::BOLD);
+        vec![Line::styled("T-CODE", style)]
     }
 
     pub fn credits(theme: &Theme) -> Vec<Line<'static>> {
@@ -130,9 +200,9 @@ impl Splash {
         Line::styled(format!("{} cargando…", SPINNER[frame]), Style::default().fg(theme.dim))
     }
 
-    fn content(&self, theme: &Theme) -> Vec<Line<'static>> {
+    fn content(&self, area: Rect, theme: &Theme) -> Vec<Line<'static>> {
         let elapsed = self.started.elapsed();
-        let mut lines = Logo::lines(theme);
+        let mut lines = Logo::lines(area, 11);
         lines.push(Line::raw(""));
         lines.push(Logo::tagline(theme));
         lines.push(Line::raw(""));
@@ -146,7 +216,7 @@ impl Splash {
     }
 
     pub fn render(&self, area: Rect, buf: &mut Buffer, theme: &Theme) {
-        let lines = self.content(theme);
+        let lines = self.content(area, theme);
         let height = (lines.len() as u16).min(area.height);
         let top = area.y + (area.height - height) / 2;
         let rect = Rect::new(area.x, top, area.width, height);
@@ -201,9 +271,16 @@ mod tests {
 
     #[test]
     fn logo_rows_have_equal_width() {
-        let theme = Theme::by_name("original");
-        let widths: Vec<usize> = Logo::lines(&theme).iter().map(Line::width).collect();
-        assert_eq!(widths.len(), 5);
+        let widths: Vec<usize> = Logo::builtin().painted().iter().map(Line::width).collect();
+        assert_eq!(widths.len(), 6);
         assert!(widths.iter().all(|w| *w == widths[0]));
+    }
+
+    #[test]
+    fn logo_file_changes_art_and_colors() {
+        let logo = Logo::parse("colors: #FF0000 mal\nAB\nCD\n\n");
+        assert_eq!(logo.art, ["AB", "CD"]);
+        assert_eq!(logo.colors, [Color::Rgb(255, 0, 0)]);
+        assert_eq!(Logo::parse("").art.len(), 6);
     }
 }

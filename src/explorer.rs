@@ -45,6 +45,32 @@ struct Node {
 }
 
 impl Node {
+    fn icon(&self, open: bool) -> &'static str {
+        if self.is_dir {
+            return if open { "\u{f07c}" } else { "\u{f07b}" };
+        }
+        let lower = self.name.to_lowercase();
+        match lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("") {
+            "rs" => "\u{e7a8}",
+            "java" | "jar" => "\u{e738}",
+            "py" => "\u{e73c}",
+            "js" | "mjs" | "cjs" => "\u{e74e}",
+            "ts" | "tsx" => "\u{e628}",
+            "html" | "htm" => "\u{e736}",
+            "css" | "scss" => "\u{e749}",
+            "php" => "\u{e73d}",
+            "md" => "\u{e73e}",
+            "json" => "\u{e60b}",
+            "sql" | "db" => "\u{f1c0}",
+            "sh" | "bash" | "zsh" | "fish" | "bat" | "ps1" => "\u{f489}",
+            "toml" | "yaml" | "yml" | "ini" | "conf" | "cfg" => "\u{e615}",
+            "png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" => "\u{f1c5}",
+            "lock" => "\u{f023}",
+            _ if lower.starts_with(".git") => "\u{e702}",
+            _ => "\u{f15b}",
+        }
+    }
+
     fn color(&self, theme: &Theme) -> Color {
         if self.is_dir {
             return theme.agent;
@@ -109,6 +135,7 @@ pub struct Explorer {
     offset: usize,
     height: usize,
     search: Option<Search>,
+    icons: bool,
 }
 
 impl Explorer {
@@ -121,9 +148,19 @@ impl Explorer {
             offset: 0,
             height: 1,
             search: None,
+            icons: false,
         };
         ex.refresh();
         ex
+    }
+
+    pub fn with_icons(mut self, icons: bool) -> Self {
+        self.icons = icons;
+        self
+    }
+
+    pub fn icons(&self) -> bool {
+        self.icons
     }
 
     pub fn root(&self) -> &Path {
@@ -376,6 +413,9 @@ impl Explorer {
                 let arrow = if open { "▾ " } else { "▸ " };
                 let color = if node.depth == 0 { theme.main } else { theme.agent };
                 pieces.push((arrow.to_string(), row_style.fg(color)));
+            }
+            if self.icons {
+                pieces.push((format!("{} ", node.icon(open)), row_style.fg(node.color(theme))));
             }
             pieces.push((node.name.clone(), name_style));
             for (text, style) in pieces {

@@ -142,7 +142,7 @@ impl Panes {
     }
 
     pub fn explorer_limits(width: u16) -> (u16, u16) {
-        let max = (width * MAX_EXPLORER_PERCENT / 100).min(width.saturating_sub(MIN_RIGHT_WIDTH));
+        let max = ((u32::from(width) * u32::from(MAX_EXPLORER_PERCENT) / 100) as u16).min(width.saturating_sub(MIN_RIGHT_WIDTH));
         (MIN_EXPLORER.min(max), max.max(MIN_EXPLORER.min(max)))
     }
 
@@ -170,7 +170,7 @@ impl Panes {
 
     fn effective_side(&self, right: Rect) -> Side {
         match self.sizes.side {
-            Side::Right if right.width < MIN_PANE_COLS * 2 => Side::Bottom,
+            Side::Right if right.width < MIN_PANE_COLS * 3 + BORDER * 5 => Side::Bottom,
             side => side,
         }
     }

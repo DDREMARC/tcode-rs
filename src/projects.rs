@@ -356,6 +356,10 @@ impl ProjectStore {
         self.save(&Json::Obj(items).render())
     }
 
+    pub fn dir(&self) -> Option<&Path> {
+        self.file.parent()
+    }
+
     pub fn ui(&self) -> Option<Json> {
         self.load().into_iter().find(|(k, _)| k == "ui").map(|(_, v)| v)
     }

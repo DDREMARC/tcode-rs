@@ -150,6 +150,7 @@ impl Term {
     }
 
     pub fn paste(&mut self, text: &str) {
+        let text = &text.replace("\x1b[200~", "").replace("\x1b[201~", "");
         self.parser.screen_mut().set_scrollback(0);
         if self.parser.screen().bracketed_paste() {
             let mut out = b"\x1b[200~".to_vec();

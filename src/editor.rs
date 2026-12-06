@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
 
@@ -181,6 +182,7 @@ pub struct Editor {
     cache: SyntaxCache,
     crlf: bool,
     final_newline: bool,
+    stamp: Option<(SystemTime, u64)>,
 }
 
 impl Editor {
@@ -202,7 +204,7 @@ impl Editor {
             .split('\n')
             .map(|l| l.strip_suffix('\r').filter(|_| crlf).unwrap_or(l).to_string())
             .collect();
-        let final_newline = lines.len() == 1 || lines.last().is_some_and(String::is_empty);
+        let final_newline = text.ends_with('\n') || text.is_empty();
         if lines.len() > 1 && lines.last().is_some_and(String::is_empty) {
             lines.pop();
         }
@@ -231,6 +233,7 @@ impl Editor {
             cache,
             crlf,
             final_newline,
+            stamp: Self::stamp_of(path),
         })
     }
 
@@ -254,11 +257,21 @@ impl Editor {
         self.screen_cursor
     }
 
+    fn stamp_of(path: &Path) -> Option<(SystemTime, u64)> {
+        let meta = fs::metadata(path).ok()?;
+        Some((meta.modified().ok()?, meta.len()))
+    }
+
     pub fn save(&mut self) -> Result<(), String> {
+        let disk = Self::stamp_of(&self.path);
+        if disk.is_some() && disk != self.stamp {
+            self.stamp = disk;
+            return Err("el archivo cambió en disco; guarda otra vez para sobrescribirlo".into());
+        }
         let eol = if self.crlf { "\r\n" } else { "\n" };
         let mut text = self.lines.join(eol);
-        let empty = self.lines.len() == 1 && self.lines[0].is_empty();
-        if self.final_newline && !empty {
+        let typed_nothing = self.lines.len() == 1 && self.lines[0].is_empty() && self.stamp.is_some_and(|s| s.1 == 0);
+        if self.final_newline && !typed_nothing {
             text.push_str(eol);
         }
         let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
@@ -271,6 +284,7 @@ impl Editor {
             let _ = fs::remove_file(&tmp);
             return Err(e.to_string());
         }
+        self.stamp = Self::stamp_of(&self.path);
         self.clean = Some(self.undo.len());
         self.typing = false;
         Ok(())
@@ -733,7 +747,7 @@ impl Editor {
     }
 
     pub fn key(&mut self, k: KeyEvent) {
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL) && !k.modifiers.contains(KeyModifiers::ALT);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         match k.code {
             KeyCode::Char(c) if ctrl => self.ctrl_char(c, shift),
@@ -981,6 +995,10 @@ impl Editors {
         self.items.iter().any(Editor::modified)
     }
 
+    pub fn position(&self) -> Option<(usize, usize)> {
+        self.items.get(self.active).map(|e| (e.cursor.0 + 1, e.cursor.1 + 1))
+    }
+
     pub fn has_under(&self, path: &Path) -> bool {
         self.items.iter().any(|e| e.path().starts_with(path))
     }
@@ -1117,6 +1135,28 @@ mod find_tests {
         assert_eq!(editor.find_next("hola"), Some((3, 2)));
         assert_eq!(editor.find_next("hola"), Some((1, 2)));
         assert_eq!(editor.find_next("nada"), None);
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn save_keeps_bytes_and_warns_on_external_change() {
+        let path = std::env::temp_dir().join(format!("tcode-save-{}.txt", std::process::id()));
+        for original in ["", "a", "\n", "a\n", "a\r\nb"] {
+            std::fs::write(&path, original).unwrap();
+            let mut editor = Editor::open(&path, "base16-ocean.dark").unwrap();
+            editor.save().unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
+        let mut editor = Editor::open(&path, "base16-ocean.dark").unwrap();
+        std::fs::write(&path, "cambiado fuera").unwrap();
+        assert!(editor.save().is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "cambiado fuera");
+        assert!(editor.save().is_ok());
         let _ = std::fs::remove_file(&path);
     }
 }
