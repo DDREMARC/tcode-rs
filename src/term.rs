@@ -10,6 +10,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
+use crate::shell::Shell;
 use crate::Msg;
 
 #[derive(Default)]
@@ -58,7 +59,19 @@ impl Term {
             pixel_width: 0,
             pixel_height: 0,
         })?;
-        let mut cmd = CommandBuilder::new_default_prog();
+        let mut cmd = if cfg!(windows) {
+            // PowerShell viene en todo Windows; la salida en UTF-8 evita tildes rotas.
+            let mut c = CommandBuilder::new("powershell.exe");
+            c.args([
+                "-NoLogo",
+                "-NoExit",
+                "-Command",
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8",
+            ]);
+            c
+        } else {
+            CommandBuilder::new_default_prog()
+        };
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.cwd(cwd);
@@ -139,7 +152,7 @@ impl Term {
 
     pub fn run(&mut self, command: &str) {
         self.parser.screen_mut().set_scrollback(0);
-        let mut out = vec![0x15];
+        let mut out = vec![Shell::native().clear_line()];
         out.extend_from_slice(command.as_bytes());
         out.push(b'\r');
         self.send(&out);

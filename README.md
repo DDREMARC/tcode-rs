@@ -2,7 +2,35 @@
 
 Editor de código para la terminal: explorador de archivos, editor con pestañas y resaltado, terminal integrada y gestor de proyectos.
 
-## Instalar
+## Instalar con un comando
+
+No hace falta Rust ni Visual Studio: se baja el programa ya compilado.
+
+**Windows** (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/DDREMARC/tcode-rs/main/install.ps1 | iex
+```
+
+**Linux / macOS:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/DDREMARC/tcode-rs/main/install.sh | sh
+```
+
+Después escribe `tcode` en la terminal.
+
+## Descargar a mano
+
+En [Releases](https://github.com/DDREMARC/tcode-rs/releases) baja el archivo de tu sistema y ábrelo con doble clic. Se abre la terminal con T-CODE adentro; no hace falta Rust.
+
+- **Windows:** `TCode-windows-x64.exe`. La terminal interna usa PowerShell.
+- **Linux:** `TCode-linux-x64` (antes: `chmod +x TCode-linux-x64`).
+- **macOS (Apple Silicon):** `TCode-macos-arm64` (la primera vez: clic derecho → Abrir).
+
+Para abrir una carpeta directo, arrástrala sobre el archivo. Ejecutar (F7) usa los lenguajes instalados en esa PC (Python, Java, Node…), y clonar usa `git` y `gh`.
+
+## Instalar desde el código
 
 Necesitas [Rust](https://rustup.rs) actualizado y Git.
 
@@ -19,8 +47,8 @@ Para actualizar, repite el comando con `--force`.
 ## Usar
 
 ```bash
-tcode-rs              # elegir proyecto
-tcode-rs mi-carpeta   # abrir una carpeta
+tcode                 # elegir proyecto
+tcode mi-carpeta      # abrir una carpeta
 ```
 
 | Tecla | Acción |
@@ -43,6 +71,14 @@ Los archivos están en `~/.config/tcode/` (en Windows, `%APPDATA%\tcode\`).
 
 - `logo.txt`: el dibujo del logo; la línea `colors:` define los colores.
 - `state.json`: agrega `"icons": false` dentro de `"ui"` si no usas una [Nerd Font](https://www.nerdfonts.com) y ves cuadritos.
+
+## Publicar una versión
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+GitHub Actions compila para Windows, Linux y macOS, corre las pruebas y sube los archivos a Releases.
 
 ## Licencia
 

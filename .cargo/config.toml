@@ -1,0 +1,7 @@
+# Windows: mete la biblioteca de C dentro del .exe para que no pida
+# "Visual C++ Redistributable" en otra PC.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
