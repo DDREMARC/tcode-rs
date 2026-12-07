@@ -1274,7 +1274,11 @@ mod tests {
     fn round_trip_with_odd_names() {
         let tmp = TempDir::new();
         let store = tmp.store();
-        let names = ["con espacios", "comi\"lla's", "ñandú ✔ 日本", "back\\slash", "tab\tnombre"];
+        // Windows no permite comillas dobles, barras invertidas ni tabulaciones en nombres.
+        let mut names = vec!["con espacios", "comilla's", "ñandú ✔ 日本"];
+        if cfg!(unix) {
+            names.extend(["comi\"lla", "back\\slash", "tab\tnombre"]);
+        }
         let dirs: Vec<PathBuf> = names.iter().map(|n| tmp.dir(n)).collect();
         for d in &dirs {
             store.add_recent(d).unwrap();
@@ -1396,7 +1400,7 @@ mod tests {
     #[test]
     fn login_command_per_shell() {
         assert!(login_command(Shell::Posix).ends_with("&& echo && echo '✔ Sesión iniciada. Vuelve con F6.'"));
-        assert!(login_command(Shell::PowerShell).contains("if ($?) { Write-Host '' "));
+        assert!(login_command(Shell::PowerShell).contains("if ($?) { Write-Host ''; "));
     }
 
     #[test]

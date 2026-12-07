@@ -252,7 +252,7 @@ mod tests {
         }
 
         fn file(&self, rel: &str, content: &str) -> PathBuf {
-            let path = self.root.join(rel);
+            let path = rel.split('/').fold(self.root.clone(), |p, part| p.join(part));
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, content).unwrap();
             path
