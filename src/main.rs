@@ -9,6 +9,7 @@ mod layout;
 mod prefs;
 mod projects;
 mod runner;
+mod shell;
 mod splash;
 mod term;
 mod theme;
@@ -33,7 +34,7 @@ pub enum Msg {
 
 fn root_from_args() -> Result<Option<PathBuf>> {
     let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else { return Ok(None) };
-    let Ok(path) = path.canonicalize() else { bail!("tcode: no existe {}", path.display()) };
+    let Ok(path) = shell::canonical(&path) else { bail!("tcode: no existe {}", path.display()) };
     Ok(Some(if path.is_file() { path.parent().unwrap_or(&path).to_path_buf() } else { path }))
 }
 

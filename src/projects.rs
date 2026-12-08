@@ -9,13 +9,12 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
-use crate::runner::quote_str;
+use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::Msg;
 
 const MAX_RECENT: usize = 12;
 const MAX_DEPTH: usize = 32;
-const LOGIN_COMMAND: &str = "gh auth login --hostname github.com --git-protocol https --web && gh auth setup-git && echo && echo '✔ Sesión iniciada. Vuelve con F6.'";
 const LOGOUT_COMMAND: &str = "gh auth logout --hostname github.com";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -489,15 +488,28 @@ impl CloneSpec {
     }
 
     pub fn command(&self, dest: &Path, base: &Path) -> String {
-        let dest = quote_str(&dest.to_string_lossy());
-        let src = quote_str(&self.src);
-        let fetch = if self.is_short_github() {
-            format!("gh repo clone {src} {dest}")
-        } else {
-            format!("git clone -- {src} {dest}")
-        };
-        format!("mkdir -p {} && {fetch} && cd -- {dest}", quote_str(&base.to_string_lossy()))
+        self.command_with(Shell::native(), dest, base)
     }
+
+    pub fn command_with(&self, sh: Shell, dest: &Path, base: &Path) -> String {
+        let dest_text = dest.to_string_lossy();
+        let (dest_q, src) = (sh.quote(&dest_text), sh.quote(&self.src));
+        let fetch = if self.is_short_github() {
+            format!("gh repo clone {src} {dest_q}")
+        } else {
+            format!("git clone -- {src} {dest_q}")
+        };
+        sh.chain(&[sh.mkdir_p(&base.to_string_lossy()), fetch, sh.cd(&dest_text)])
+    }
+}
+
+fn login_command(sh: Shell) -> String {
+    sh.chain(&[
+        "gh auth login --hostname github.com --git-protocol https --web".to_string(),
+        "gh auth setup-git".to_string(),
+        sh.echo(""),
+        sh.echo("✔ Sesión iniciada. Vuelve con F6."),
+    ])
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -912,7 +924,7 @@ impl ProjectsScreen {
     }
 
     fn open_outcome(&self, text: &str) -> Outcome {
-        match self.places.expand(text).canonicalize() {
+        match crate::shell::canonical(&self.places.expand(text)) {
             Ok(path) if path.is_dir() => Outcome::Open(path),
             _ => Outcome::Status(format!("No existe la carpeta {}", text.trim())),
         }
@@ -938,7 +950,7 @@ impl ProjectsScreen {
             }
             Some(Entry::Account) => {
                 let note = "Sigue los pasos en la terminal y vuelve con F6".to_string();
-                return Outcome::Run { command: LOGIN_COMMAND.to_string(), note };
+                return Outcome::Run { command: login_command(Shell::native()), note };
             }
             Some(Entry::Project(path)) => return Outcome::Open(path.clone()),
             _ => {}
@@ -1262,7 +1274,11 @@ mod tests {
     fn round_trip_with_odd_names() {
         let tmp = TempDir::new();
         let store = tmp.store();
-        let names = ["con espacios", "comi\"lla's", "ñandú ✔ 日本", "back\\slash", "tab\tnombre"];
+        // Windows no permite comillas dobles, barras invertidas ni tabulaciones en nombres.
+        let mut names = vec!["con espacios", "comilla's", "ñandú ✔ 日本"];
+        if cfg!(unix) {
+            names.extend(["comi\"lla", "back\\slash", "tab\tnombre"]);
+        }
         let dirs: Vec<PathBuf> = names.iter().map(|n| tmp.dir(n)).collect();
         for d in &dirs {
             store.add_recent(d).unwrap();
@@ -1367,12 +1383,24 @@ mod tests {
     fn clone_command_is_quoted() {
         let base = Path::new("/home/u/Proyectos");
         let dest = base.join("repo");
+        let dest_s = dest.to_string_lossy();
+        let q = |s: &str| Shell::Posix.quote(s);
         assert_eq!(
-            spec("owner/repo").command(&dest, base),
-            "mkdir -p /home/u/Proyectos && gh repo clone owner/repo /home/u/Proyectos/repo && cd -- /home/u/Proyectos/repo"
+            spec("owner/repo").command_with(Shell::Posix, &dest, base),
+            format!("mkdir -p /home/u/Proyectos && gh repo clone owner/repo {} && cd -- {}", q(&dest_s), q(&dest_s))
         );
-        let cmd = spec("https://x.org/a b/r.git").command(&dest, base);
+        let cmd = spec("https://x.org/a b/r.git").command_with(Shell::Posix, &dest, base);
         assert!(cmd.contains("git clone -- 'https://x.org/a b/r.git' "));
+        let cmd = spec("owner/repo").command_with(Shell::PowerShell, &dest, base);
+        assert!(cmd.starts_with("New-Item -ItemType Directory -Force -Path "));
+        assert!(cmd.contains("; if ($?) { gh repo clone owner/repo "));
+        assert!(cmd.ends_with(&format!("Set-Location -LiteralPath {} }} }}", Shell::PowerShell.quote(&dest_s))));
+    }
+
+    #[test]
+    fn login_command_per_shell() {
+        assert!(login_command(Shell::Posix).ends_with("&& echo && echo '✔ Sesión iniciada. Vuelve con F6.'"));
+        assert!(login_command(Shell::PowerShell).contains("if ($?) { Write-Host ''; "));
     }
 
     #[test]

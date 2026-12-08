@@ -5,6 +5,10 @@ edition = "2024"
 license = "MIT"
 authors = ["DDREMARC"]
 
+[[bin]]
+name = "tcode"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1.0.105"
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
@@ -14,3 +18,9 @@ ratatui = "0.30.2"
 syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy", "parsing"] }
 unicode-width = "0.2.3"
 vt100 = "0.18.1"
+
+# Un solo ejecutable, chico y rápido.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

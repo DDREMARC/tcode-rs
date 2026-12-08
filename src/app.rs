@@ -490,7 +490,7 @@ impl App {
             return;
         }
         self.open_armed = None;
-        let root = path.canonicalize().unwrap_or(path);
+        let root = crate::shell::canonical(&path).unwrap_or(path);
         let _ = self.projects.remember(&root);
         self.enter_folder(&root);
         self.explorer = Explorer::new(root.clone()).with_icons(self.explorer.icons());
@@ -506,7 +506,7 @@ impl App {
             self.status = "La terminal está ocupada: no se cambió su carpeta".into();
             return;
         }
-        self.term.run(&format!("cd -- {}", runner::quote_str(&root.to_string_lossy())));
+        self.term.run(&crate::shell::Shell::native().cd(&root.to_string_lossy()));
     }
 
     fn on_about_key(&mut self, k: KeyEvent) -> Flow {
