@@ -655,6 +655,21 @@ impl App {
         }
     }
 
+    // Copia la selección de la terminal; false si no hay.
+    fn copy_term(&mut self) -> bool {
+        let Some(text) = self.term.selection_text() else { return false };
+        self.copy_text(&text);
+        true
+    }
+
+    fn copy_text(&mut self, text: &str) {
+        self.status = if self.clipboard.copy(text) {
+            format!("Copiado: {} caracteres", text.chars().count())
+        } else {
+            "No se pudo copiar al portapapeles".into()
+        };
+    }
+
     fn paste_clipboard(&mut self) {
         if let Some(text) = self.clipboard.paste() {
             self.on_paste(&text);
@@ -711,6 +726,12 @@ impl App {
             KeyCode::Char('f') if ctrl && in_editor && !self.editors.is_empty() => self.ask(Ask::FindInFile),
             KeyCode::Char('w') if ctrl && in_editor => self.close_tab(),
             KeyCode::F(7) => self.run_file(),
+            KeyCode::Char('c' | 'C') if ctrl && shift => {
+                if !self.copy_term() && in_editor {
+                    self.copy(false);
+                }
+            }
+            KeyCode::Char('c') if ctrl && self.focus == Focus::Terminal && self.copy_term() => {}
             KeyCode::Char('c') if ctrl && in_editor => self.copy(false),
             KeyCode::Char('x') if ctrl && in_editor => self.copy(true),
             KeyCode::Char('v') if ctrl && self.focus != Focus::Explorer => self.paste_clipboard(),
@@ -763,13 +784,28 @@ impl App {
                 self.set_focus(Focus::Editor);
                 self.editors.mouse_down(m.column, m.row);
             }
+            MouseEventKind::Drag(MouseButton::Left) if self.term.selecting() => {
+                self.term.select_drag(a.term_inner, m.column, m.row);
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.term.selecting() => self.end_term_selection(),
             MouseEventKind::Drag(MouseButton::Left) => self.editors.mouse_drag(m.column, m.row),
             MouseEventKind::Up(MouseButton::Left) => self.editors.mouse_up(),
             MouseEventKind::Down(MouseButton::Left) if a.explorer.contains(pos) => self.click_explorer(m.row),
+            MouseEventKind::Down(MouseButton::Left) if a.term_inner.contains(pos) => {
+                self.set_focus(Focus::Terminal);
+                self.term.select_start(a.term_inner, m.column, m.row);
+            }
             MouseEventKind::Down(_) if a.term.contains(pos) => self.set_focus(Focus::Terminal),
             MouseEventKind::Down(MouseButton::Left) if a.editor.contains(pos) => self.set_focus(Focus::Editor),
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => self.scroll_at(pos, m.kind == MouseEventKind::ScrollUp),
             _ => {}
+        }
+    }
+
+    // Al soltar el botón se copia lo seleccionado.
+    fn end_term_selection(&mut self) {
+        if let Some(text) = self.term.select_end() {
+            self.copy_text(&text);
         }
     }
 
