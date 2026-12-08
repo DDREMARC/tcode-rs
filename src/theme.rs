@@ -133,6 +133,16 @@ impl Theme {
         Style::default().fg(if focused { self.main } else { self.guide })
     }
 
+    /// Tecla de un botón de la barra: resaltada sobre fondo suave.
+    pub fn button_key(&self) -> Style {
+        Style::default().fg(self.main).bg(self.row_idle).add_modifier(Modifier::BOLD)
+    }
+
+    /// Texto de un botón de la barra.
+    pub fn button_label(&self) -> Style {
+        Style::default().fg(self.text).bg(self.row_idle)
+    }
+
     pub fn frame(&self, title: &str, focused: bool) -> Block<'static> {
         let title_style = if focused {
             Style::default().fg(self.main).add_modifier(Modifier::BOLD)

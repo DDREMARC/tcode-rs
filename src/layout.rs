@@ -50,6 +50,7 @@ impl Side {
 pub struct Areas {
     pub bar: Rect,
     pub body: Rect,
+    pub status: Rect,
     pub explorer: Rect,
     pub explorer_inner: Rect,
     pub editor: Rect,
@@ -176,8 +177,9 @@ impl Panes {
     }
 
     pub fn layout(&mut self, full: Rect) -> Areas {
-        let [bar, body] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(full);
-        let mut areas = Areas { bar, body, term: body, ..Default::default() };
+        let [bar, body, status] =
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1), Constraint::Length(1)]).areas(full);
+        let mut areas = Areas { bar, body, status, term: body, ..Default::default() };
         let mut right = body;
         if self.show_explorer && body.width >= MIN_EXPLORER + MIN_RIGHT_WIDTH {
             let (low, high) = Self::explorer_limits(body.width);
@@ -352,7 +354,16 @@ mod tests {
         let mut panes = Panes::new(Sizes::default());
         let areas = panes.layout(Rect::new(0, 0, 120, 10));
         assert!(areas.editor.is_empty());
-        assert_eq!(areas.term.height, 9);
+        assert_eq!(areas.term.height, 8);
+    }
+
+    #[test]
+    fn status_row_sits_below_the_body() {
+        let mut panes = Panes::new(Sizes::default());
+        let areas = panes.layout(full());
+        assert_eq!(areas.bar.y, 0);
+        assert_eq!(areas.status, Rect::new(0, 39, 120, 1));
+        assert_eq!(areas.body.bottom(), areas.status.y);
     }
 
     #[test]
