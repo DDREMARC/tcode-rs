@@ -40,6 +40,7 @@ const HINTS: &[(&str, &str)] = &[
 const EXPLORER_HINTS: &[(&str, &str)] = &[
     ("n", "archivo"),
     ("N", "carpeta"),
+    ("F6", "proyectos"),
     ("R", "renombrar"),
     ("Supr", "borrar"),
     ("/", "buscar"),
@@ -56,8 +57,52 @@ const EDITOR_HINTS: &[(&str, &str)] = &[
     ("F7", "ejecutar"),
     ("F2", "archivos"),
     ("F4", "terminal"),
+    ("F6", "proyectos"),
     ("Ctrl+Q", "salir"),
 ];
+
+const PROJECT_HINTS: &[(&str, &str)] = &[("F6", "volver"), ("Ctrl+Q", "salir")];
+
+const QUIT: &str = "Ctrl+Q";
+
+/// Botón de la barra: zona pulsable y tecla que simula.
+struct Button {
+    area: Rect,
+    key: KeyEvent,
+}
+
+impl Button {
+    fn width(key: &str, label: &str) -> u16 {
+        (key.chars().count() + label.chars().count() + 3) as u16
+    }
+
+    fn render(f: &mut Frame, area: Rect, key: &str, label: &str, theme: &Theme) -> Self {
+        let line = Line::from(vec![
+            Span::styled(format!(" {key}"), theme.button_key()),
+            Span::styled(format!(" {label} "), theme.button_label()),
+        ]);
+        f.render_widget(line, area);
+        Self { area, key: key_event(key) }
+    }
+}
+
+/// Convierte el nombre de un atajo ("F6", "Ctrl+Q", "Supr", "n") en su evento.
+fn key_event(name: &str) -> KeyEvent {
+    if let Some(c) = name.strip_prefix("Ctrl+").and_then(|c| c.chars().next()) {
+        return KeyEvent::new(KeyCode::Char(c.to_ascii_lowercase()), KeyModifiers::CONTROL);
+    }
+    if let Some(n) = name.strip_prefix('F').and_then(|n| n.parse().ok()) {
+        return KeyCode::F(n).into();
+    }
+    match name {
+        "Supr" => KeyCode::Delete.into(),
+        _ => {
+            let c = name.chars().next().unwrap_or(' ');
+            let shift = if c.is_uppercase() { KeyModifiers::SHIFT } else { KeyModifiers::NONE };
+            KeyEvent::new(KeyCode::Char(c), shift)
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Focus {
@@ -95,6 +140,7 @@ pub struct App {
     about: About,
     modal: Option<Modal>,
     last_find: String,
+    buttons: Vec<Button>,
     dirty: bool,
 }
 
@@ -149,6 +195,7 @@ impl App {
             about: About::new(),
             modal: None,
             last_find: String::new(),
+            buttons: Vec::new(),
             dirty: true,
         })
     }
@@ -178,6 +225,7 @@ impl App {
             return;
         }
         self.draw_bar(f, a.bar);
+        self.draw_status(f, a.status);
         if self.projects.visible() {
             self.draw_projects(f, a.body);
         } else {
@@ -186,36 +234,22 @@ impl App {
             self.draw_terminal(f, &a);
         }
         if self.about.visible() {
-            self.about.render(f.area(), f.buffer_mut(), &self.theme);
+            self.about.render(a.body, f.buffer_mut(), &self.theme);
         }
     }
 
-    fn hint_spans(&self, room: usize) -> Vec<Span<'static>> {
-        let theme = &self.theme;
-        let mut spans = vec![Span::raw("  ")];
-        let hints = match self.focus {
+    fn hints(&self) -> &'static [(&'static str, &'static str)] {
+        if self.projects.visible() {
+            return PROJECT_HINTS;
+        }
+        match self.focus {
             Focus::Explorer => EXPLORER_HINTS,
             Focus::Editor if !self.editors.is_empty() => EDITOR_HINTS,
             _ => HINTS,
-        };
-        let essential = [("F1", "ayuda"), ("Ctrl+Q", "salir")];
-        let rest = hints.iter().filter(|h| h.0 != "F1" && h.0 != "Ctrl+Q");
-        let mut used = 2;
-        for (i, (key, label)) in essential.iter().chain(rest).enumerate() {
-            used += key.chars().count() + label.chars().count() + if i > 0 { 4 } else { 1 };
-            if used > room {
-                break;
-            }
-            if i > 0 {
-                spans.push(Span::styled(" · ", Style::default().fg(theme.guide)));
-            }
-            spans.push(Span::styled(*key, Style::default().fg(theme.text)));
-            spans.push(Span::styled(format!(" {label}"), Style::default().fg(theme.dim)));
         }
-        spans
     }
 
-    fn draw_bar(&self, f: &mut Frame, bar: Rect) {
+    fn bar_head(&self) -> Line<'static> {
         let theme = &self.theme;
         let pill = Style::default().fg(theme.on_main).bg(theme.main).add_modifier(Modifier::BOLD);
         let mut spans = vec![Span::styled(" TCode ", pill)];
@@ -223,15 +257,41 @@ impl App {
             let style = Style::default().fg(theme.main).add_modifier(Modifier::BOLD);
             spans.push(Span::styled(format!(" {} ", name.to_string_lossy()), style));
         }
-        if let Some(text) = self.prompt_text() {
-            spans.push(Span::styled(format!("  {text}"), Style::default().fg(theme.main).add_modifier(Modifier::BOLD)));
-        } else if self.status.is_empty() {
-            let taken: usize = spans.iter().map(Span::width).sum();
-            spans.extend(self.hint_spans((bar.width as usize).saturating_sub(taken)));
-        } else {
-            spans.push(Span::styled(format!("  {}", self.status), Style::default().fg(theme.warn)));
+        Line::from(spans)
+    }
+
+    /// Barra superior: F1 primero, Ctrl+Q fijo a la derecha y el resto según quepa.
+    fn draw_bar(&mut self, f: &mut Frame, bar: Rect) {
+        let head = self.bar_head();
+        let mut x = bar.x + head.width() as u16 + 1;
+        f.render_widget(head, bar);
+        self.buttons.clear();
+        let quit = Button::width(QUIT, "salir");
+        let end = bar.right().saturating_sub(quit + 1);
+        let help = [("F1", "ayuda")];
+        let rest = self.hints().iter().filter(|h| h.0 != "F1" && h.0 != QUIT);
+        for (key, label) in help.iter().chain(rest) {
+            let width = Button::width(key, label);
+            if x + width > end {
+                break;
+            }
+            self.buttons.push(Button::render(f, Rect::new(x, bar.y, width, 1), key, label, &self.theme));
+            x += width + 1;
         }
-        f.render_widget(Line::from(spans), bar);
+        if bar.width >= quit {
+            let area = Rect::new(bar.right() - quit, bar.y, quit, 1);
+            self.buttons.push(Button::render(f, area, QUIT, "salir", &self.theme));
+        }
+    }
+
+    /// Fila inferior: prompt del modal o mensaje de estado.
+    fn draw_status(&self, f: &mut Frame, area: Rect) {
+        let theme = &self.theme;
+        let span = match self.prompt_text() {
+            Some(text) => Span::styled(format!(" {text}"), Style::default().fg(theme.main).add_modifier(Modifier::BOLD)),
+            None => Span::styled(format!(" {}", self.status), Style::default().fg(theme.warn)),
+        };
+        f.render_widget(Line::from(span), area);
     }
 
     fn draw_projects(&mut self, f: &mut Frame, body: Rect) {
@@ -303,7 +363,7 @@ impl App {
             Msg::Repos(result) => self.projects.set_repos(result),
             Msg::Input(Event::Key(k)) if k.kind != KeyEventKind::Release => return self.on_key(k),
             Msg::Input(Event::Paste(s)) => self.on_paste(&s),
-            Msg::Input(Event::Mouse(m)) => self.on_mouse(m),
+            Msg::Input(Event::Mouse(m)) => return self.on_mouse(m),
             Msg::Input(_) => {}
         }
         Flow::Continue
@@ -752,26 +812,51 @@ impl App {
         Flow::Continue
     }
 
-    fn on_mouse(&mut self, m: MouseEvent) {
+    fn on_mouse(&mut self, m: MouseEvent) -> Flow {
         if self.modal.is_some() {
-            return;
+            return Flow::Continue;
+        }
+        if let Some(key) = self.button_at(m) {
+            return self.press(key);
         }
         if self.about.visible() {
             if matches!(m.kind, MouseEventKind::Down(_)) {
                 self.about.hide();
             }
-            return;
+            return Flow::Continue;
         }
         if self.projects.visible() {
             let outcome = self.projects.mouse(m);
             self.apply(outcome);
-            return;
+            return Flow::Continue;
         }
         match self.panes.mouse(m) {
             PaneEvent::Ignored => self.route_mouse(m),
             PaneEvent::Moved => {}
             PaneEvent::Dropped => self.save_prefs(),
         }
+        Flow::Continue
+    }
+
+    fn button_at(&self, m: MouseEvent) -> Option<KeyEvent> {
+        if m.kind != MouseEventKind::Down(MouseButton::Left) {
+            return None;
+        }
+        let pos = Position::new(m.column, m.row);
+        self.buttons.iter().find(|b| b.area.contains(pos)).map(|b| b.key)
+    }
+
+    /// Pulsa un botón: cierra la ayuda si hace falta y simula la tecla.
+    fn press(&mut self, key: KeyEvent) -> Flow {
+        if self.about.visible() && key.code != KeyCode::F(1) {
+            self.about.hide();
+        }
+        let plain = !key.modifiers.contains(KeyModifiers::CONTROL);
+        let explorer_key = matches!(key.code, KeyCode::Char(_) | KeyCode::Delete) && plain;
+        if explorer_key && !self.projects.visible() {
+            self.set_focus(Focus::Explorer);
+        }
+        self.on_key(key)
     }
 
     fn route_mouse(&mut self, m: MouseEvent) {
