@@ -2,6 +2,7 @@ use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::path::Path;
 use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
@@ -38,12 +39,68 @@ impl vt100::Callbacks for Replies {
     }
 }
 
+// Selección en coordenadas de la pantalla visible (fila, columna).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Selection {
+    anchor: (u16, u16),
+    head: (u16, u16),
+    held: bool,
+    moved: bool,
+}
+
+impl Selection {
+    fn at(pos: (u16, u16)) -> Self {
+        Self { anchor: pos, head: pos, held: true, moved: false }
+    }
+
+    // Inicio y fin (inclusivo) en orden de lectura.
+    pub fn range(&self) -> ((u16, u16), (u16, u16)) {
+        if self.head < self.anchor { (self.head, self.anchor) } else { (self.anchor, self.head) }
+    }
+
+    pub fn contains(&self, row: u16, col: u16) -> bool {
+        let (start, end) = self.range();
+        (row, col) >= start && (row, col) <= end
+    }
+
+    // Texto seleccionado, sin espacios al final de cada línea.
+    pub fn text(&self, screen: &vt100::Screen) -> String {
+        let ((r0, c0), (r1, c1)) = self.range();
+        let raw = screen.contents_between(r0, c0, r1, c1.saturating_add(1));
+        raw.split('\n').map(str::trim_end).collect::<Vec<_>>().join("\n")
+    }
+}
+
+// Columnas [inicio, fin] de la palabra bajo (fila, columna).
+fn word_at(screen: &vt100::Screen, row: u16, col: u16) -> Option<(u16, u16)> {
+    let solid = |c: u16| {
+        screen.cell(row, c).is_some_and(|cell| {
+            let t = cell.contents();
+            !t.is_empty() && !t.chars().all(char::is_whitespace)
+        })
+    };
+    if !solid(col) {
+        return None;
+    }
+    let mut start = col;
+    while start > 0 && solid(start - 1) {
+        start -= 1;
+    }
+    let mut end = col;
+    while solid(end + 1) {
+        end += 1;
+    }
+    Some((start, end))
+}
+
 pub struct Term {
     parser: vt100::Parser<Replies>,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     size: (u16, u16),
     pid: Option<u32>,
+    sel: Option<Selection>,
+    last_click: Option<(Instant, (u16, u16))>,
 }
 
 fn nz(n: u16) -> NonZeroU16 {
@@ -88,10 +145,13 @@ impl Term {
             writer,
             size: (rows, cols),
             pid,
+            sel: None,
+            last_click: None,
         })
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
+        self.sel = None;
         self.parser.process(bytes);
         let replies = std::mem::take(&mut self.parser.callbacks_mut().0);
         if !replies.is_empty() {
@@ -109,6 +169,7 @@ impl Term {
             return;
         }
         self.size = (rows, cols);
+        self.sel = None;
         self.parser.set_size(nz(rows), nz(cols));
         let _ = self.master.resize(PtySize {
             rows,
@@ -119,6 +180,7 @@ impl Term {
     }
 
     pub fn scroll(&mut self, delta: i32) {
+        self.sel = None;
         let screen = self.parser.screen_mut();
         let cur = screen.scrollback() as i32;
         screen.set_scrollback((cur + delta).max(0) as usize);
@@ -138,6 +200,7 @@ impl Term {
     }
 
     pub fn run(&mut self, command: &str) {
+        self.sel = None;
         self.parser.screen_mut().set_scrollback(0);
         let mut out = vec![0x15];
         out.extend_from_slice(command.as_bytes());
@@ -150,6 +213,7 @@ impl Term {
     }
 
     pub fn paste(&mut self, text: &str) {
+        self.sel = None;
         let text = &text.replace("\x1b[200~", "").replace("\x1b[201~", "");
         self.parser.screen_mut().set_scrollback(0);
         if self.parser.screen().bracketed_paste() {
@@ -163,11 +227,65 @@ impl Term {
     }
 
     pub fn key(&mut self, key: KeyEvent) {
+        self.sel = None;
         let app = self.parser.screen().application_cursor();
         if let Some(bytes) = encode_key(key, app) {
             self.parser.screen_mut().set_scrollback(0);
             self.send(&bytes);
         }
+    }
+
+    // Posición dentro de la pantalla, limitada al panel.
+    fn cell_at(&self, area: Rect, x: u16, y: u16) -> (u16, u16) {
+        let (rows, cols) = self.size;
+        let row = y.saturating_sub(area.y).min(rows.saturating_sub(1));
+        let col = x.saturating_sub(area.x).min(cols.saturating_sub(1));
+        (row, col)
+    }
+
+    // Clic: empieza selección; doble clic marca la palabra.
+    pub fn select_start(&mut self, area: Rect, x: u16, y: u16) {
+        let pos = self.cell_at(area, x, y);
+        let double = self
+            .last_click
+            .is_some_and(|(t, p)| p == pos && t.elapsed() < Duration::from_millis(400));
+        self.last_click = Some((Instant::now(), pos));
+        self.sel = Some(Selection::at(pos));
+        if !double {
+            return;
+        }
+        self.last_click = None;
+        if let Some((c0, c1)) = word_at(self.parser.screen(), pos.0, pos.1) {
+            self.sel = Some(Selection { anchor: (pos.0, c0), head: (pos.0, c1), held: true, moved: true });
+        }
+    }
+
+    pub fn selecting(&self) -> bool {
+        self.sel.is_some_and(|s| s.held)
+    }
+
+    pub fn select_drag(&mut self, area: Rect, x: u16, y: u16) {
+        let pos = self.cell_at(area, x, y);
+        if let Some(sel) = self.sel.as_mut().filter(|s| s.held) {
+            sel.moved |= sel.head != pos;
+            sel.head = pos;
+        }
+    }
+
+    // Suelta el botón: devuelve el texto si hubo selección real.
+    pub fn select_end(&mut self) -> Option<String> {
+        let sel = self.sel.as_mut()?;
+        sel.held = false;
+        if !sel.moved {
+            self.sel = None;
+            return None;
+        }
+        self.selection_text()
+    }
+
+    pub fn selection_text(&self) -> Option<String> {
+        let text = self.sel.filter(|s| s.moved)?.text(self.parser.screen());
+        (!text.is_empty()).then_some(text)
     }
 
     pub fn cursor(&self, area: Rect) -> Option<(u16, u16)> {
@@ -194,6 +312,9 @@ impl Term {
                 if cell.italic() { m |= Modifier::ITALIC; }
                 if cell.underline() { m |= Modifier::UNDERLINED; }
                 if cell.inverse() { m |= Modifier::REVERSED; }
+                if self.sel.is_some_and(|s| s.moved && s.contains(row, col)) {
+                    m ^= Modifier::REVERSED;
+                }
                 style = style.add_modifier(m);
                 let text = cell.contents();
                 let out = &mut buf[(area.x + col, area.y + row)];
@@ -289,4 +410,47 @@ pub fn encode_key(key: KeyEvent, app_cursor: bool) -> Option<Vec<u8>> {
         out.insert(0, 0x1b);
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(text: &str) -> vt100::Parser {
+        let mut p = vt100::Parser::new(nz(5), nz(40), 0);
+        p.process(text.as_bytes());
+        p
+    }
+
+    fn sel(anchor: (u16, u16), head: (u16, u16)) -> Selection {
+        Selection { anchor, head, held: false, moved: true }
+    }
+
+    #[test]
+    fn rango_normalizado_hacia_atras() {
+        let s = sel((2, 5), (0, 3));
+        assert_eq!(s.range(), ((0, 3), (2, 5)));
+        assert!(s.contains(1, 0));
+        assert!(!s.contains(2, 6));
+        assert!(!s.contains(0, 2));
+    }
+
+    #[test]
+    fn texto_sin_espacios_finales() {
+        let p = screen("hola mundo   ");
+        assert_eq!(sel((0, 0), (0, 15)).text(p.screen()), "hola mundo");
+    }
+
+    #[test]
+    fn texto_varias_lineas() {
+        let p = screen("uno   \r\ndos\r\ntres");
+        assert_eq!(sel((2, 1), (0, 1)).text(p.screen()), "no\ndos\ntr");
+    }
+
+    #[test]
+    fn palabra_bajo_cursor() {
+        let p = screen("$ echo hola-mundo-123 x");
+        assert_eq!(word_at(p.screen(), 0, 10), Some((7, 20)));
+        assert_eq!(word_at(p.screen(), 0, 6), None);
+    }
 }
