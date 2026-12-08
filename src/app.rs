@@ -265,9 +265,9 @@ impl App {
         let tabs = Rect::new(a.editor.x + 2, a.editor.y, a.editor.width.saturating_sub(4), 1);
         self.editors.render_tabs(tabs, f.buffer_mut(), &self.theme);
         self.editors.render(a.editor_inner, f.buffer_mut(), focused, &self.theme);
-        if let Some((line, column)) = self.editors.position() {
-            let text = format!(" Ln {line}, Col {column} ");
-            let width = text.len() as u16;
+        if let Some(position) = self.editors.position() {
+            let text = format!(" {position} ");
+            let width = text.chars().count() as u16;
             if a.editor.width > width + 4 {
                 let style = Style::default().fg(if focused { self.theme.main } else { self.theme.dim });
                 f.buffer_mut().set_string(a.editor.right() - width - 2, a.editor.bottom() - 1, text, style);

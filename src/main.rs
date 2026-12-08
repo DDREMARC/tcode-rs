@@ -4,6 +4,7 @@ mod clipboard;
 mod editor;
 mod explorer;
 mod files;
+mod image_view;
 mod layout;
 mod prefs;
 mod projects;

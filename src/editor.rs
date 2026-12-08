@@ -14,6 +14,7 @@ use syntect::highlighting::{
 use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::image_view::ImageView;
 use crate::theme::Theme;
 use crate::Msg;
 
@@ -959,8 +960,55 @@ impl Editor {
     }
 }
 
+// Pestaña del editor: texto editable o imagen de solo lectura.
+pub enum Tab {
+    Text(Editor),
+    Image(ImageView),
+}
+
+impl Tab {
+    fn open(path: &Path, theme: &'static str) -> Result<Self, String> {
+        if ImageView::is_image(path) {
+            return ImageView::open(path).map(Tab::Image);
+        }
+        Editor::open(path, theme).map(Tab::Text)
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Tab::Text(e) => e.name(),
+            Tab::Image(i) => i.name(),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        match self {
+            Tab::Text(e) => e.path(),
+            Tab::Image(i) => i.path(),
+        }
+    }
+
+    fn modified(&self) -> bool {
+        matches!(self, Tab::Text(e) if e.modified())
+    }
+
+    fn text_mut(&mut self) -> Option<&mut Editor> {
+        match self {
+            Tab::Text(e) => Some(e),
+            Tab::Image(_) => None,
+        }
+    }
+
+    fn render(&mut self, area: Rect, buf: &mut Buffer, focused: bool, theme: &Theme) {
+        match self {
+            Tab::Text(e) => e.render(area, buf, focused, theme),
+            Tab::Image(i) => i.render(area, buf),
+        }
+    }
+}
+
 pub struct Editors {
-    items: Vec<Editor>,
+    items: Vec<Tab>,
     active: usize,
     close_armed: bool,
     dragging: bool,
@@ -982,7 +1030,7 @@ impl Editors {
 
     pub fn set_theme(&mut self, syntect: &'static str) {
         self.syntect = syntect;
-        for editor in &mut self.items {
+        for editor in self.items.iter_mut().filter_map(Tab::text_mut) {
             editor.retheme(syntect);
         }
     }
@@ -992,19 +1040,24 @@ impl Editors {
     }
 
     pub fn any_modified(&self) -> bool {
-        self.items.iter().any(Editor::modified)
+        self.items.iter().any(Tab::modified)
     }
 
-    pub fn position(&self) -> Option<(usize, usize)> {
-        self.items.get(self.active).map(|e| (e.cursor.0 + 1, e.cursor.1 + 1))
+    // Texto de la esquina: línea y columna, o tamaño de la imagen.
+    pub fn position(&self) -> Option<String> {
+        match self.items.get(self.active)? {
+            Tab::Text(e) => Some(format!("Ln {}, Col {}", e.cursor.0 + 1, e.cursor.1 + 1)),
+            Tab::Image(i) => Some(i.label()),
+        }
     }
 
     pub fn has_under(&self, path: &Path) -> bool {
         self.items.iter().any(|e| e.path().starts_with(path))
     }
 
+    // Solo las pestañas de texto se editan.
     pub fn active_mut(&mut self) -> Option<&mut Editor> {
-        self.items.get_mut(self.active)
+        self.items.get_mut(self.active).and_then(Tab::text_mut)
     }
 
     pub fn disarm(&mut self) {
@@ -1017,8 +1070,8 @@ impl Editors {
             self.activate(i);
             return Ok(());
         }
-        let editor = Editor::open(&canon, self.syntect)?;
-        self.items.push(editor);
+        let tab = Tab::open(&canon, self.syntect)?;
+        self.items.push(tab);
         self.activate(self.items.len() - 1);
         Ok(())
     }
@@ -1031,7 +1084,7 @@ impl Editors {
     }
 
     pub fn close_active(&mut self) -> Option<&'static str> {
-        let modified = self.items.get(self.active).is_some_and(Editor::modified);
+        let modified = self.items.get(self.active).is_some_and(Tab::modified);
         if modified && !self.close_armed {
             self.close_armed = true;
             return Some("Cambios sin guardar: Ctrl+W otra vez para cerrar");
@@ -1045,7 +1098,8 @@ impl Editors {
     }
 
     pub fn save_active(&mut self) -> Result<String, String> {
-        let editor = self.active_mut().ok_or("No hay archivo abierto")?;
+        let tab = self.items.get_mut(self.active).ok_or("No hay archivo abierto")?;
+        let editor = tab.text_mut().ok_or("las imágenes son de solo lectura")?;
         editor.save()?;
         Ok(editor.name().to_string())
     }
@@ -1081,12 +1135,15 @@ impl Editors {
     }
 
     pub fn cursor(&self) -> Option<(u16, u16)> {
-        self.items.get(self.active).and_then(Editor::cursor_screen)
+        match self.items.get(self.active)? {
+            Tab::Text(e) => e.cursor_screen(),
+            Tab::Image(_) => None,
+        }
     }
 
     pub fn render(&mut self, area: Rect, buf: &mut Buffer, focused: bool, theme: &Theme) {
-        if let Some(e) = self.items.get_mut(self.active) {
-            e.render(area, buf, focused, theme);
+        if let Some(tab) = self.items.get_mut(self.active) {
+            tab.render(area, buf, focused, theme);
         }
     }
 
