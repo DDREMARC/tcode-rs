@@ -7,15 +7,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Widget};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::Msg;
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::Msg;
 
 const FILE_CAP: usize = 1000;
 const PREVIEW_MIN_WIDTH: u16 = 90;
@@ -90,7 +92,10 @@ impl<'a> JsonParser<'a> {
 
     fn number(&mut self) -> Option<Json> {
         let start = self.pos;
-        while matches!(self.peek(), Some(b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E')) {
+        while matches!(
+            self.peek(),
+            Some(b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E')
+        ) {
             self.pos += 1;
         }
         let text = std::str::from_utf8(&self.bytes[start..self.pos]).ok()?;
@@ -198,7 +203,10 @@ impl<'a> JsonParser<'a> {
 
 impl Json {
     pub fn parse(text: &str) -> Option<Json> {
-        let mut parser = JsonParser { bytes: text.as_bytes(), pos: 0 };
+        let mut parser = JsonParser {
+            bytes: text.as_bytes(),
+            pos: 0,
+        };
         let value = parser.value(0)?;
         parser.skip_ws();
         (parser.pos == parser.bytes.len()).then_some(value)
@@ -220,7 +228,11 @@ impl Json {
 
     pub fn as_u16(&self) -> Option<u16> {
         match self {
-            Json::Num(n) => n.parse::<f64>().ok().filter(|v| (0.0..=65535.0).contains(v)).map(|v| v as u16),
+            Json::Num(n) => n
+                .parse::<f64>()
+                .ok()
+                .filter(|v| (0.0..=65535.0).contains(v))
+                .map(|v| v as u16),
             _ => None,
         }
     }
@@ -310,7 +322,11 @@ impl ProjectStore {
     }
 
     fn default_file(home: &Path) -> PathBuf {
-        let env_dir = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let env_dir = |name: &str| {
+            std::env::var_os(name)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
         let dir = if cfg!(windows) {
             env_dir("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming"))
         } else {
@@ -332,7 +348,11 @@ impl ProjectStore {
             .iter()
             .find(|(k, _)| k == "recent")
             .and_then(|(_, v)| v.as_array())
-            .map(|list| list.iter().filter_map(|j| j.as_str().map(str::to_string)).collect())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|j| j.as_str().map(str::to_string))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -351,7 +371,11 @@ impl ProjectStore {
         let mut items = self.load();
         let current = path.to_string_lossy().into_owned();
         let mut list = vec![current.clone()];
-        list.extend(Self::stored_recent(&items).into_iter().filter(|p| *p != current));
+        list.extend(
+            Self::stored_recent(&items)
+                .into_iter()
+                .filter(|p| *p != current),
+        );
         list.truncate(MAX_RECENT);
         let value = Json::Arr(list.into_iter().map(Json::Str).collect());
         match items.iter_mut().find(|(k, _)| k == "recent") {
@@ -366,7 +390,10 @@ impl ProjectStore {
     }
 
     pub fn ui(&self) -> Option<Json> {
-        self.load().into_iter().find(|(k, _)| k == "ui").map(|(_, v)| v)
+        self.load()
+            .into_iter()
+            .find(|(k, _)| k == "ui")
+            .map(|(_, v)| v)
     }
 
     pub fn set_ui(&self, fields: Vec<(String, Json)>) -> io::Result<()> {
@@ -420,8 +447,14 @@ impl Places {
     }
 
     pub fn detect() -> Self {
-        let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let home = var("HOME").or_else(|| var("USERPROFILE")).unwrap_or_else(|| PathBuf::from("."));
+        let var = |name: &str| {
+            std::env::var_os(name)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        let home = var("HOME")
+            .or_else(|| var("USERPROFILE"))
+            .unwrap_or_else(|| PathBuf::from("."));
         let base = var("TCODE_PROJECTS_DIR").unwrap_or_else(|| home.join("Proyectos"));
         Self { home, base }
     }
@@ -454,11 +487,18 @@ impl Places {
     }
 
     pub fn local_projects(&self) -> Vec<PathBuf> {
-        let Ok(read) = std::fs::read_dir(&self.base) else { return Vec::new() };
+        let Ok(read) = std::fs::read_dir(&self.base) else {
+            return Vec::new();
+        };
         let mut dirs: Vec<PathBuf> = read
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.is_dir() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+            .filter(|p| {
+                p.is_dir()
+                    && !p
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+            })
             .collect();
         dirs.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
         dirs
@@ -473,11 +513,18 @@ pub struct CloneSpec {
 impl CloneSpec {
     pub fn parse(text: &str) -> Option<Self> {
         let src = text.trim();
-        (!src.is_empty()).then(|| Self { src: src.to_string() })
+        (!src.is_empty()).then(|| Self {
+            src: src.to_string(),
+        })
     }
 
     pub fn name(&self) -> String {
-        let tail = self.src.trim_end_matches('/').rsplit(['/', ':']).next().unwrap_or("");
+        let tail = self
+            .src
+            .trim_end_matches('/')
+            .rsplit(['/', ':'])
+            .next()
+            .unwrap_or("");
         let name = tail.strip_suffix(".git").unwrap_or(tail);
         if name.is_empty() || name == "." || name == ".." {
             return "proyecto".to_string();
@@ -486,7 +533,8 @@ impl CloneSpec {
     }
 
     pub fn is_short_github(&self) -> bool {
-        let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "_.-".contains(c));
+        let word =
+            |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "_.-".contains(c));
         match self.src.split_once('/') {
             Some((owner, repo)) => word(owner) && word(repo),
             None => false,
@@ -505,7 +553,11 @@ impl CloneSpec {
         } else {
             format!("git clone -- {src} {dest_q}")
         };
-        sh.chain(&[sh.mkdir_p(&base.to_string_lossy()), fetch, sh.cd(&dest_text)])
+        sh.chain(&[
+            sh.mkdir_p(&base.to_string_lossy()),
+            fetch,
+            sh.cd(&dest_text),
+        ])
     }
 }
 
@@ -532,8 +584,15 @@ impl Repo {
             .iter()
             .filter_map(|item| {
                 let full_name = item.get("nameWithOwner")?.as_str()?.to_string();
-                let description = item.get("description").and_then(Json::as_str).unwrap_or("").to_string();
-                Some(Repo { full_name, description })
+                let description = item
+                    .get("description")
+                    .and_then(Json::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                Some(Repo {
+                    full_name,
+                    description,
+                })
             })
             .collect();
         Some(repos)
@@ -577,8 +636,17 @@ impl Gh {
 
     fn spawn_repos(tx: Sender<Msg>) {
         std::thread::spawn(move || {
-            let result = Gh::run(&["repo", "list", "--limit", "200", "--json", "nameWithOwner,description"])
-                .and_then(|text| Repo::parse_list(&text).ok_or_else(|| "respuesta inesperada de gh".to_string()));
+            let result = Gh::run(&[
+                "repo",
+                "list",
+                "--limit",
+                "200",
+                "--json",
+                "nameWithOwner,description",
+            ])
+            .and_then(|text| {
+                Repo::parse_list(&text).ok_or_else(|| "respuesta inesperada de gh".to_string())
+            });
             let _ = tx.send(Msg::Repos(result));
         });
     }
@@ -591,7 +659,10 @@ pub struct LineInput {
 
 impl LineInput {
     pub fn new(text: &str) -> Self {
-        Self { text: text.to_string(), cursor: text.chars().count() }
+        Self {
+            text: text.to_string(),
+            cursor: text.chars().count(),
+        }
     }
 
     pub fn text(&self) -> &str {
@@ -599,7 +670,11 @@ impl LineInput {
     }
 
     fn byte_at(&self, chars: usize) -> usize {
-        self.text.char_indices().nth(chars).map(|(i, _)| i).unwrap_or(self.text.len())
+        self.text
+            .char_indices()
+            .nth(chars)
+            .map(|(i, _)| i)
+            .unwrap_or(self.text.len())
     }
 
     pub fn insert_str(&mut self, s: &str) {
@@ -706,7 +781,11 @@ pub struct RepoPicker {
 
 impl RepoPicker {
     pub fn new() -> Self {
-        Self { load: Load::Loading, filter: LineInput::new(""), list: ListState::default() }
+        Self {
+            load: Load::Loading,
+            filter: LineInput::new(""),
+            list: ListState::default(),
+        }
     }
 
     pub fn finish(&mut self, result: Result<Vec<Repo>, String>) {
@@ -714,11 +793,16 @@ impl RepoPicker {
             Ok(repos) => Load::Ready(repos),
             Err(e) => Load::Failed(e),
         };
-        self.list = ListState { height: self.list.height, ..ListState::default() };
+        self.list = ListState {
+            height: self.list.height,
+            ..ListState::default()
+        };
     }
 
     fn matches(&self) -> Vec<&Repo> {
-        let Load::Ready(repos) = &self.load else { return Vec::new() };
+        let Load::Ready(repos) = &self.load else {
+            return Vec::new();
+        };
         let needle = self.filter.text().to_lowercase();
         repos
             .iter()
@@ -731,11 +815,15 @@ impl RepoPicker {
     }
 
     fn chosen(&self) -> Option<String> {
-        self.matches().get(self.list.selected).map(|r| r.full_name.clone())
+        self.matches()
+            .get(self.list.selected)
+            .map(|r| r.full_name.clone())
     }
 
     fn row(&self, row: usize) -> Option<String> {
-        self.matches().get(self.list.offset + row).map(|r| r.full_name.clone())
+        self.matches()
+            .get(self.list.offset + row)
+            .map(|r| r.full_name.clone())
     }
 
     fn move_by(&mut self, delta: isize) {
@@ -745,7 +833,10 @@ impl RepoPicker {
 
     fn type_key(&mut self, k: KeyEvent) {
         if self.filter.handle(k) {
-            self.list = ListState { height: self.list.height, ..ListState::default() };
+            self.list = ListState {
+                height: self.list.height,
+                ..ListState::default()
+            };
         }
     }
 
@@ -760,23 +851,49 @@ impl RepoPicker {
             Load::Ready(_) => None,
         };
         if let Some((text, color)) = message {
-            buf.set_stringn(area.x + 2, area.y, text, area.width.saturating_sub(2) as usize, Style::default().fg(color));
+            buf.set_stringn(
+                area.x + 2,
+                area.y,
+                text,
+                area.width.saturating_sub(2) as usize,
+                Style::default().fg(color),
+            );
             return;
         }
-        for (i, repo) in matches.iter().enumerate().skip(self.list.offset).take(area.height as usize) {
+        for (i, repo) in matches
+            .iter()
+            .enumerate()
+            .skip(self.list.offset)
+            .take(area.height as usize)
+        {
             let y = area.y + (i - self.list.offset) as u16;
             let mut name_style = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
             let mut desc_style = Style::default().fg(theme.dim);
             if i == self.list.selected {
                 name_style = name_style.bg(theme.row_focus);
                 desc_style = desc_style.bg(theme.row_focus);
-                buf.set_style(Rect::new(area.x, y, area.width, 1), Style::default().bg(theme.row_focus));
+                buf.set_style(
+                    Rect::new(area.x, y, area.width, 1),
+                    Style::default().bg(theme.row_focus),
+                );
             }
             let width = area.width as usize;
-            let (x, _) = buf.set_stringn(area.x + 2, y, &repo.full_name, width.saturating_sub(2), name_style);
+            let (x, _) = buf.set_stringn(
+                area.x + 2,
+                y,
+                &repo.full_name,
+                width.saturating_sub(2),
+                name_style,
+            );
             let used = (x - area.x) as usize;
             if !repo.description.is_empty() && used + 3 < width {
-                buf.set_stringn(x, y, format!("  {}", repo.description), width - used, desc_style);
+                buf.set_stringn(
+                    x,
+                    y,
+                    format!("  {}", repo.description),
+                    width - used,
+                    desc_style,
+                );
             }
         }
     }
@@ -810,7 +927,12 @@ enum Action {
     Account,
 }
 
-const ACTIONS: [Action; 4] = [Action::OpenFolder, Action::Clone, Action::Repos, Action::Account];
+const ACTIONS: [Action; 4] = [
+    Action::OpenFolder,
+    Action::Clone,
+    Action::Repos,
+    Action::Account,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Focus {
@@ -851,7 +973,11 @@ pub fn git_dir(project: &Path) -> Option<PathBuf> {
     }
     let text = std::fs::read_to_string(&dot).ok()?;
     let target = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
-    Some(if target.is_absolute() { target } else { project.join(target) })
+    Some(if target.is_absolute() {
+        target
+    } else {
+        project.join(target)
+    })
 }
 
 pub fn relative_time(elapsed: Duration) -> String {
@@ -877,16 +1003,23 @@ pub fn relative_time(elapsed: Duration) -> String {
 pub fn matches_query(name: &str, path: &str, query: &str) -> bool {
     let name = name.to_lowercase();
     let path = path.to_lowercase();
-    query.split_whitespace().map(str::to_lowercase).all(|w| name.contains(&w) || path.contains(&w))
+    query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .all(|w| name.contains(&w) || path.contains(&w))
 }
 
 fn count_files(root: &Path, cap: usize) -> usize {
     let mut stack = vec![root.to_path_buf()];
     let mut count = 0;
     while let Some(dir) = stack.pop() {
-        let Ok(read) = std::fs::read_dir(&dir) else { continue };
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in read.flatten() {
-            let Ok(kind) = entry.file_type() else { continue };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             if kind.is_dir() {
                 if entry.file_name() != ".git" {
                     stack.push(entry.path());
@@ -935,16 +1068,33 @@ struct Project {
 
 impl Project {
     fn scan(path: PathBuf, recent: bool, places: &Places) -> Self {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
         let short = places.short(&path);
         let dir = git_dir(&path);
-        let head = dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("HEAD")).ok()).and_then(|t| Head::parse(&t));
+        let head = dir
+            .as_ref()
+            .and_then(|d| std::fs::read_to_string(d.join("HEAD")).ok())
+            .and_then(|t| Head::parse(&t));
         let mut stamps = vec![path.clone()];
         if let Some(d) = &dir {
             stamps.extend([d.join("HEAD"), d.join("index"), d.join("logs").join("HEAD")]);
         }
-        let touched = stamps.iter().filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).max();
-        Self { path, name, short, head, git: dir.is_some(), touched, recent }
+        let touched = stamps
+            .iter()
+            .filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+            .max();
+        Self {
+            path,
+            name,
+            short,
+            head,
+            git: dir.is_some(),
+            touched,
+            recent,
+        }
     }
 }
 
@@ -968,7 +1118,11 @@ struct Inspector {
 
 impl Inspector {
     fn new(tx: Sender<Msg>) -> Self {
-        Self { shared: Arc::default(), worker: None, tx }
+        Self {
+            shared: Arc::default(),
+            worker: None,
+            tx,
+        }
     }
 
     fn lock(shared: &Mutex<DetailCache>) -> MutexGuard<'_, DetailCache> {
@@ -1014,7 +1168,10 @@ impl Inspector {
                     cache.pending.remove(skipped);
                 }
             }
-            let details = Details { commit: last_commit(&path), files: count_files(&path, FILE_CAP) };
+            let details = Details {
+                commit: last_commit(&path),
+                files: count_files(&path, FILE_CAP),
+            };
             {
                 let mut cache = Self::lock(shared);
                 cache.pending.remove(&path);
@@ -1064,7 +1221,12 @@ fn button_cells(width: u16, full: &[&str; 4], short: &[&str; 4]) -> (Vec<(u16, u
         }
     }
     let half = width.saturating_sub(1) / 2;
-    ((0..4u16).map(|i| ((i % 2) * (half + 1), i / 2, half)).collect(), true)
+    (
+        (0..4u16)
+            .map(|i| ((i % 2) * (half + 1), i / 2, half))
+            .collect(),
+        true,
+    )
 }
 
 fn fit(text: &str, max: usize) -> String {
@@ -1092,7 +1254,8 @@ fn put(buf: &mut Buffer, x: u16, y: u16, text: &str, max: u16, style: Style) -> 
     if max == 0 {
         return x;
     }
-    buf.set_stringn(x, y, fit(text, max as usize), max as usize, style).0
+    buf.set_stringn(x, y, fit(text, max as usize), max as usize, style)
+        .0
 }
 
 pub struct ProjectsScreen {
@@ -1168,9 +1331,17 @@ impl ProjectsScreen {
 
     fn reload(&mut self) {
         let recent = self.store.recent();
-        let local: Vec<PathBuf> = self.places.local_projects().into_iter().filter(|p| !recent.contains(p)).collect();
+        let local: Vec<PathBuf> = self
+            .places
+            .local_projects()
+            .into_iter()
+            .filter(|p| !recent.contains(p))
+            .collect();
         let places = &self.places;
-        let mut projects: Vec<Project> = recent.into_iter().map(|p| Project::scan(p, true, places)).collect();
+        let mut projects: Vec<Project> = recent
+            .into_iter()
+            .map(|p| Project::scan(p, true, places))
+            .collect();
         projects.extend(local.into_iter().map(|p| Project::scan(p, false, places)));
         self.projects = projects;
         self.refilter();
@@ -1183,7 +1354,11 @@ impl ProjectsScreen {
             .collect();
         let mut rows = Vec::new();
         for (title, recent) in [("RECIENTES", true), ("LOCALES", false)] {
-            let group: Vec<usize> = hits.iter().copied().filter(|&i| self.projects[i].recent == recent).collect();
+            let group: Vec<usize> = hits
+                .iter()
+                .copied()
+                .filter(|&i| self.projects[i].recent == recent)
+                .collect();
             if group.is_empty() {
                 continue;
             }
@@ -1194,7 +1369,10 @@ impl ProjectsScreen {
             rows.extend(group.into_iter().map(Row::Item));
         }
         self.rows = rows;
-        self.list = ListState { height: self.list.height, ..ListState::default() };
+        self.list = ListState {
+            height: self.list.height,
+            ..ListState::default()
+        };
         if let Some(first) = self.rows.iter().position(Row::selectable) {
             self.list.select(first as isize, self.rows.len());
             self.list.offset = 0;
@@ -1234,11 +1412,18 @@ impl ProjectsScreen {
             return Outcome::Open(dest);
         }
         if dest.exists() {
-            return Outcome::Status(format!("Ya existe {} y no es una carpeta", self.places.short(&dest)));
+            return Outcome::Status(format!(
+                "Ya existe {} y no es una carpeta",
+                self.places.short(&dest)
+            ));
         }
         Outcome::Run {
             command: spec.command(&dest, self.places.base()),
-            note: format!("Clonando {} en la terminal. Cuando termine, abre {} desde F6", spec.name(), spec.name()),
+            note: format!(
+                "Clonando {} en la terminal. Cuando termine, abre {} desde F6",
+                spec.name(),
+                spec.name()
+            ),
         }
     }
 
@@ -1272,11 +1457,17 @@ impl ProjectsScreen {
             }
             Action::Account if self.user.is_some() => {
                 let note = "Cerrando sesión de GitHub en la terminal".to_string();
-                return Outcome::Run { command: LOGOUT_COMMAND.to_string(), note };
+                return Outcome::Run {
+                    command: LOGOUT_COMMAND.to_string(),
+                    note,
+                };
             }
             Action::Account => {
                 let note = "Sigue los pasos en la terminal y vuelve con F6".to_string();
-                return Outcome::Run { command: login_command(Shell::native()), note };
+                return Outcome::Run {
+                    command: login_command(Shell::native()),
+                    note,
+                };
             }
         }
         Outcome::None
@@ -1336,7 +1527,9 @@ impl ProjectsScreen {
         if let Some(outcome) = self.navigate(k) {
             return outcome;
         }
-        let plain = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let plain = !k
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         match k.code {
             KeyCode::Esc => return self.escape(),
             KeyCode::Home => self.go(0, 1),
@@ -1387,7 +1580,9 @@ impl ProjectsScreen {
     }
 
     fn prompt_key(&mut self, k: KeyEvent) -> Outcome {
-        let Mode::Prompt(kind, input) = &mut self.mode else { return Outcome::None };
+        let Mode::Prompt(kind, input) = &mut self.mode else {
+            return Outcome::None;
+        };
         match k.code {
             KeyCode::Esc => self.mode = Mode::List,
             KeyCode::Enter => {
@@ -1405,7 +1600,9 @@ impl ProjectsScreen {
     }
 
     fn repos_key(&mut self, k: KeyEvent) -> Outcome {
-        let Mode::Repos(picker) = &mut self.mode else { return Outcome::None };
+        let Mode::Repos(picker) = &mut self.mode else {
+            return Outcome::None;
+        };
         let page = picker.list.page();
         match k.code {
             KeyCode::Esc => self.mode = Mode::List,
@@ -1428,7 +1625,10 @@ impl ProjectsScreen {
             Mode::Prompt(_, input) => input.insert_str(text),
             Mode::Repos(picker) => {
                 picker.filter.insert_str(text);
-                picker.list = ListState { height: picker.list.height, ..ListState::default() };
+                picker.list = ListState {
+                    height: picker.list.height,
+                    ..ListState::default()
+                };
             }
             Mode::List => {
                 self.focus = Focus::Search;
@@ -1510,9 +1710,15 @@ impl ProjectsScreen {
         match (&self.mode, self.focus) {
             (Mode::Prompt(..), _) => "Enter confirmar · Esc cancelar",
             (Mode::Repos(_), _) => "↑↓ elegir · Enter clonar y abrir · Esc volver",
-            (Mode::List, Focus::Search) => "Escribe para filtrar · ↑↓ elegir · Enter abrir · Tab acciones · Esc limpiar",
-            (Mode::List, Focus::Button(_)) => "←→ elegir · Enter activar · Tab siguiente · Esc volver a la lista",
-            (Mode::List, Focus::List) => "↑↓ elegir · Enter abrir · / buscar · Tab acciones · Esc cerrar",
+            (Mode::List, Focus::Search) => {
+                "Escribe para filtrar · ↑↓ elegir · Enter abrir · Tab acciones · Esc limpiar"
+            }
+            (Mode::List, Focus::Button(_)) => {
+                "←→ elegir · Enter activar · Tab siguiente · Esc volver a la lista"
+            }
+            (Mode::List, Focus::List) => {
+                "↑↓ elegir · Enter abrir · / buscar · Tab acciones · Esc cerrar"
+            }
         }
     }
 
@@ -1553,15 +1759,33 @@ impl ProjectsScreen {
         match &mut self.mode {
             Mode::List => {
                 let focused = self.focus == Focus::Search;
-                let bg = if focused { theme.row_focus } else { theme.row_idle };
+                let bg = if focused {
+                    theme.row_focus
+                } else {
+                    theme.row_idle
+                };
                 buf.set_style(field, Style::default().bg(bg));
-                put(buf, field.x + 1, field.y, "/", field.width.saturating_sub(1), Style::default().fg(theme.main).bg(bg));
+                put(
+                    buf,
+                    field.x + 1,
+                    field.y,
+                    "/",
+                    field.width.saturating_sub(1),
+                    Style::default().fg(theme.main).bg(bg),
+                );
                 let text_x = field.x + 3;
                 let room = field.right().saturating_sub(text_x + 1);
                 if self.query.text().is_empty() && !focused {
                     put(buf, text_x, field.y, "buscar proyectos", room, dim.bg(bg));
                 } else {
-                    put(buf, text_x, field.y, self.query.text(), room, Style::default().fg(theme.text).bg(bg));
+                    put(
+                        buf,
+                        text_x,
+                        field.y,
+                        self.query.text(),
+                        room,
+                        Style::default().fg(theme.text).bg(bg),
+                    );
                 }
                 let col = text_x + self.query.cursor_column() as u16;
                 if focused && col < field.right() {
@@ -1569,7 +1793,12 @@ impl ProjectsScreen {
                 }
                 self.hits.search = field;
                 let top = inner.y + 2;
-                let content = Rect::new(inner.x, top, inner.width, buttons_top.saturating_sub(top + 1));
+                let content = Rect::new(
+                    inner.x,
+                    top,
+                    inner.width,
+                    buttons_top.saturating_sub(top + 1),
+                );
                 self.render_browser(content, buf, theme);
             }
             Mode::Prompt(kind, input) => {
@@ -1581,7 +1810,14 @@ impl ProjectsScreen {
                 cursor = Self::render_input(buf, inner, input, theme);
             }
             Mode::Repos(picker) => {
-                put(buf, inner.x, inner.y, "Mis repositorios de GitHub · escribe para filtrar", field.width, dim);
+                put(
+                    buf,
+                    inner.x,
+                    inner.y,
+                    "Mis repositorios de GitHub · escribe para filtrar",
+                    field.width,
+                    dim,
+                );
                 cursor = Self::render_input(buf, inner, &picker.filter, theme);
                 let top = inner.y + 3;
                 let list = Rect::new(area.x, top, area.width, buttons_top.saturating_sub(top + 1));
@@ -1592,20 +1828,44 @@ impl ProjectsScreen {
         cursor
     }
 
-    fn render_input(buf: &mut Buffer, inner: Rect, input: &LineInput, theme: &Theme) -> Option<(u16, u16)> {
+    fn render_input(
+        buf: &mut Buffer,
+        inner: Rect,
+        input: &LineInput,
+        theme: &Theme,
+    ) -> Option<(u16, u16)> {
         let y = inner.y + 1;
         if y >= inner.bottom() {
             return None;
         }
         let style = Style::default().fg(theme.text).bg(theme.row_idle);
         buf.set_style(Rect::new(inner.x, y, inner.width, 1), style);
-        put(buf, inner.x + 1, y, input.text(), inner.width.saturating_sub(2), style);
+        put(
+            buf,
+            inner.x + 1,
+            y,
+            input.text(),
+            inner.width.saturating_sub(2),
+            style,
+        );
         let col = inner.x + 1 + input.cursor_column() as u16;
         (col < inner.right()).then_some((col, y))
     }
 
-    fn render_buttons(&mut self, inner: Rect, footer: u16, account: &str, buf: &mut Buffer, theme: &Theme) -> u16 {
-        let full = ["Abrir carpeta", "Clonar repositorio", "Mis repositorios de GitHub", account];
+    fn render_buttons(
+        &mut self,
+        inner: Rect,
+        footer: u16,
+        account: &str,
+        buf: &mut Buffer,
+        theme: &Theme,
+    ) -> u16 {
+        let full = [
+            "Abrir carpeta",
+            "Clonar repositorio",
+            "Mis repositorios de GitHub",
+            account,
+        ];
         let short = ["Abrir", "Clonar", "Mis repos", account];
         let (cells, compact) = button_cells(inner.width, &full, &short);
         let labels = if compact { short } else { full };
@@ -1622,7 +1882,10 @@ impl ProjectsScreen {
             let label_x = rect.x + (w.saturating_sub(label.width() as u16)) / 2;
             let label_y = rect.y + height / 2;
             if height == 3 {
-                Block::bordered().border_type(BorderType::Rounded).border_style(theme.border(focused)).render(rect, buf);
+                Block::bordered()
+                    .border_type(BorderType::Rounded)
+                    .border_style(theme.border(focused))
+                    .render(rect, buf);
                 let style = if focused {
                     Style::default().fg(theme.main).add_modifier(Modifier::BOLD)
                 } else {
@@ -1631,7 +1894,10 @@ impl ProjectsScreen {
                 put(buf, label_x, label_y, &label, w.saturating_sub(2), style);
             } else {
                 let style = if focused {
-                    Style::default().fg(theme.on_main).bg(theme.main).add_modifier(Modifier::BOLD)
+                    Style::default()
+                        .fg(theme.on_main)
+                        .bg(theme.main)
+                        .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(theme.text).bg(theme.row_idle)
                 };
@@ -1648,11 +1914,20 @@ impl ProjectsScreen {
             return;
         }
         let wide = content.width + 2 >= PREVIEW_MIN_WIDTH;
-        let list_w = if wide { content.width * 3 / 5 } else { content.width };
+        let list_w = if wide {
+            content.width * 3 / 5
+        } else {
+            content.width
+        };
         let list = Rect::new(content.x, content.y, list_w, content.height);
         self.render_list(list, buf, theme);
         if wide {
-            let card = Rect::new(list.right() + 2, content.y, content.right().saturating_sub(list.right() + 2), content.height);
+            let card = Rect::new(
+                list.right() + 2,
+                content.y,
+                content.right().saturating_sub(list.right() + 2),
+                content.height,
+            );
             self.render_card(card, buf, theme);
         }
     }
@@ -1663,22 +1938,46 @@ impl ProjectsScreen {
         let dim = Style::default().fg(theme.dim);
         if self.rows.is_empty() {
             let message = if self.query.text().is_empty() {
-                format!("No hay proyectos en {}. Abre una carpeta o clona un repositorio", self.places.short(self.places.base()))
+                format!(
+                    "No hay proyectos en {}. Abre una carpeta o clona un repositorio",
+                    self.places.short(self.places.base())
+                )
             } else {
                 format!("Sin resultados para «{}»", self.query.text())
             };
-            put(buf, rect.x + 1, rect.y, &message, rect.width.saturating_sub(1), dim);
+            put(
+                buf,
+                rect.x + 1,
+                rect.y,
+                &message,
+                rect.width.saturating_sub(1),
+                dim,
+            );
             return;
         }
         let now = SystemTime::now();
-        let active = matches!(self.mode, Mode::List) && matches!(self.focus, Focus::List | Focus::Search);
+        let active =
+            matches!(self.mode, Mode::List) && matches!(self.focus, Focus::List | Focus::Search);
         let (offset, selected) = (self.list.offset, self.list.selected);
-        for (i, row) in self.rows.iter().enumerate().skip(offset).take(rect.height as usize) {
+        for (i, row) in self
+            .rows
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .take(rect.height as usize)
+        {
             let y = rect.y + (i - offset) as u16;
             let index = match row {
                 Row::Gap => continue,
                 Row::Header(title) => {
-                    put(buf, rect.x + 1, y, title, rect.width.saturating_sub(1), dim.add_modifier(Modifier::BOLD));
+                    put(
+                        buf,
+                        rect.x + 1,
+                        y,
+                        title,
+                        rect.width.saturating_sub(1),
+                        dim.add_modifier(Modifier::BOLD),
+                    );
                     continue;
                 }
                 Row::Item(index) => *index,
@@ -1688,7 +1987,11 @@ impl ProjectsScreen {
             let mut branch = Style::default().fg(theme.main);
             let mut muted = dim;
             if i == selected {
-                let (fg, bg) = if active { (Some(theme.on_main), theme.main) } else { (None, theme.row_focus) };
+                let (fg, bg) = if active {
+                    (Some(theme.on_main), theme.main)
+                } else {
+                    (None, theme.row_focus)
+                };
                 buf.set_style(Rect::new(rect.x, y, rect.width, 1), Style::default().bg(bg));
                 for style in [&mut name, &mut branch, &mut muted] {
                     *style = style.bg(bg);
@@ -1699,17 +2002,33 @@ impl ProjectsScreen {
             }
             let right = rect.right().saturating_sub(1);
             let mut limit = right;
-            let when = project.touched.map(|t| relative_time(now.duration_since(t).unwrap_or_default()));
+            let when = project
+                .touched
+                .map(|t| relative_time(now.duration_since(t).unwrap_or_default()));
             if let Some(when) = when.filter(|_| rect.width >= 36) {
                 let w = when.width() as u16;
                 put(buf, right - w, y, &when, w, muted);
                 limit = right.saturating_sub(w + 2);
             }
-            let mut x = put(buf, rect.x + 2, y, &project.name, limit.saturating_sub(rect.x + 2), name);
+            let mut x = put(
+                buf,
+                rect.x + 2,
+                y,
+                &project.name,
+                limit.saturating_sub(rect.x + 2),
+                name,
+            );
             if let Some(head) = &project.head
                 && x + 6 < limit
             {
-                x = put(buf, x + 2, y, &format!("⎇ {}", head.label()), limit - x - 2, branch);
+                x = put(
+                    buf,
+                    x + 2,
+                    y,
+                    &format!("⎇ {}", head.label()),
+                    limit - x - 2,
+                    branch,
+                );
             }
             if x + 6 < limit {
                 put(buf, x + 2, y, &project.short, limit - x - 2, muted);
@@ -1721,26 +2040,58 @@ impl ProjectsScreen {
         if rect.width < 10 || rect.height < 3 {
             return;
         }
-        Block::bordered().border_type(BorderType::Rounded).border_style(theme.border(false)).render(rect, buf);
-        let body = Rect::new(rect.x + 2, rect.y + 1, rect.width.saturating_sub(4), rect.height.saturating_sub(2));
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(theme.border(false))
+            .render(rect, buf);
+        let body = Rect::new(
+            rect.x + 2,
+            rect.y + 1,
+            rect.width.saturating_sub(4),
+            rect.height.saturating_sub(2),
+        );
         let dim = Style::default().fg(theme.dim);
         let Some(project) = self.selected() else {
-            put(buf, body.x, body.y, "Ningún proyecto seleccionado", body.width, dim);
+            put(
+                buf,
+                body.x,
+                body.y,
+                "Ningún proyecto seleccionado",
+                body.width,
+                dim,
+            );
             return;
         };
         let path = project.path.clone();
         let details = self.inspector.get(&path);
         let mut lines: Vec<(&str, String)> = vec![("Ruta", project.short.clone())];
-        lines.push(("Rama", project.head.as_ref().map_or_else(|| "sin git".to_string(), |h| h.label().to_string())));
+        lines.push((
+            "Rama",
+            project
+                .head
+                .as_ref()
+                .map_or_else(|| "sin git".to_string(), |h| h.label().to_string()),
+        ));
         let commit = match (&details, project.git) {
             (_, false) => "—".to_string(),
             (None, true) => "cargando…".to_string(),
-            (Some(d), true) => d.commit.clone().unwrap_or_else(|| "sin commits".to_string()),
+            (Some(d), true) => d
+                .commit
+                .clone()
+                .unwrap_or_else(|| "sin commits".to_string()),
         };
         lines.push(("Último commit", commit));
-        lines.push(("Archivos", details.as_ref().map_or_else(|| "…".to_string(), |d| count_label(d.files))));
+        lines.push((
+            "Archivos",
+            details
+                .as_ref()
+                .map_or_else(|| "…".to_string(), |d| count_label(d.files)),
+        ));
         if let Some(t) = project.touched {
-            lines.push(("Modificado", relative_time(SystemTime::now().duration_since(t).unwrap_or_default())));
+            lines.push((
+                "Modificado",
+                relative_time(SystemTime::now().duration_since(t).unwrap_or_default()),
+            ));
         }
         let title = Style::default().fg(theme.main).add_modifier(Modifier::BOLD);
         put(buf, body.x, body.y, &project.name, body.width, title);
@@ -1887,10 +2238,16 @@ mod tests {
         let tmp = TempDir::new();
         let store = tmp.store();
         std::fs::create_dir_all(tmp.0.join("cfg").join("tcode")).unwrap();
-        std::fs::write(&store.file, "{\"extra\": 1, \"ui\": {\"otra\": true, \"theme\": \"mono\"}}").unwrap();
+        std::fs::write(
+            &store.file,
+            "{\"extra\": 1, \"ui\": {\"otra\": true, \"theme\": \"mono\"}}",
+        )
+        .unwrap();
         let a = tmp.dir("a");
         store.add_recent(&a).unwrap();
-        store.set_ui(vec![("theme".to_string(), Json::Str("retro".to_string()))]).unwrap();
+        store
+            .set_ui(vec![("theme".to_string(), Json::Str("retro".to_string()))])
+            .unwrap();
         let json = Json::parse(&std::fs::read_to_string(&store.file).unwrap()).unwrap();
         assert_eq!(json.get("extra"), Some(&Json::Num("1".to_string())));
         assert_eq!(store.recent(), vec![a]);
@@ -1904,8 +2261,15 @@ mod tests {
         let tmp = TempDir::new();
         let store = tmp.store();
         assert!(store.ui().is_none());
-        store.set_ui(vec![("split".to_string(), Json::Num("300".to_string()))]).unwrap();
-        assert_eq!(store.ui().and_then(|u| u.get("split").and_then(Json::as_u16)), Some(300));
+        store
+            .set_ui(vec![("split".to_string(), Json::Num("300".to_string()))])
+            .unwrap();
+        assert_eq!(
+            store
+                .ui()
+                .and_then(|u| u.get("split").and_then(Json::as_u16)),
+            Some(300)
+        );
     }
 
     #[test]
@@ -1914,7 +2278,12 @@ mod tests {
         let store = tmp.store();
         store.add_recent(&tmp.dir("a")).unwrap();
         let json = Json::parse(&std::fs::read_to_string(&store.file).unwrap()).unwrap();
-        assert_eq!(json.get("recent").and_then(Json::as_array).map(<[Json]>::len), Some(1));
+        assert_eq!(
+            json.get("recent")
+                .and_then(Json::as_array)
+                .map(<[Json]>::len),
+            Some(1)
+        );
     }
 
     #[test]
@@ -1969,19 +2338,29 @@ mod tests {
         let q = |s: &str| Shell::Posix.quote(s);
         assert_eq!(
             spec("owner/repo").command_with(Shell::Posix, &dest, base),
-            format!("mkdir -p /home/u/Proyectos && gh repo clone owner/repo {} && cd -- {}", q(&dest_s), q(&dest_s))
+            format!(
+                "mkdir -p /home/u/Proyectos && gh repo clone owner/repo {} && cd -- {}",
+                q(&dest_s),
+                q(&dest_s)
+            )
         );
         let cmd = spec("https://x.org/a b/r.git").command_with(Shell::Posix, &dest, base);
         assert!(cmd.contains("git clone -- 'https://x.org/a b/r.git' "));
         let cmd = spec("owner/repo").command_with(Shell::PowerShell, &dest, base);
         assert!(cmd.starts_with("New-Item -ItemType Directory -Force -Path "));
         assert!(cmd.contains("; if ($?) { gh repo clone owner/repo "));
-        assert!(cmd.ends_with(&format!("Set-Location -LiteralPath {} }} }}", Shell::PowerShell.quote(&dest_s))));
+        assert!(cmd.ends_with(&format!(
+            "Set-Location -LiteralPath {} }} }}",
+            Shell::PowerShell.quote(&dest_s)
+        )));
     }
 
     #[test]
     fn login_command_per_shell() {
-        assert!(login_command(Shell::Posix).ends_with("&& echo && echo '✔ Sesión iniciada. Vuelve con F6.'"));
+        assert!(
+            login_command(Shell::Posix)
+                .ends_with("&& echo && echo '✔ Sesión iniciada. Vuelve con F6.'")
+        );
         assert!(login_command(Shell::PowerShell).contains("if ($?) { Write-Host ''; "));
     }
 
@@ -1991,7 +2370,10 @@ mod tests {
         assert_eq!(places.expand("~"), PathBuf::from("/home/u"));
         assert_eq!(places.expand(" ~/x y "), PathBuf::from("/home/u/x y"));
         assert_eq!(places.expand("/tmp/a"), PathBuf::from("/tmp/a"));
-        assert_eq!(places.short(Path::new("/home/u/Proyectos/a")), "~/Proyectos/a");
+        assert_eq!(
+            places.short(Path::new("/home/u/Proyectos/a")),
+            "~/Proyectos/a"
+        );
         assert_eq!(places.short(Path::new("/opt/a")), "/opt/a");
     }
 
@@ -2004,7 +2386,10 @@ mod tests {
         std::fs::create_dir_all(base.join(".oculta")).unwrap();
         std::fs::write(base.join("archivo"), "x").unwrap();
         let places = Places::new(tmp.0.clone(), base.clone());
-        assert_eq!(places.local_projects(), vec![base.join("alfa"), base.join("Beta")]);
+        assert_eq!(
+            places.local_projects(),
+            vec![base.join("alfa"), base.join("Beta")]
+        );
     }
 
     #[test]
@@ -2012,7 +2397,13 @@ mod tests {
         let text = "[{\"nameWithOwner\":\"a/b\",\"description\":\"hola\"},{\"nameWithOwner\":\"c/d\",\"description\":null}]";
         let repos = Repo::parse_list(text).unwrap();
         assert_eq!(repos.len(), 2);
-        assert_eq!(repos[0], Repo { full_name: "a/b".into(), description: "hola".into() });
+        assert_eq!(
+            repos[0],
+            Repo {
+                full_name: "a/b".into(),
+                description: "hola".into()
+            }
+        );
         assert_eq!(repos[1].description, "");
         assert!(Repo::parse_list("nope").is_none());
     }
@@ -2033,7 +2424,11 @@ mod tests {
             std::fs::create_dir_all(base.join(name)).unwrap();
         }
         std::fs::create_dir_all(base.join("alfa").join(".git")).unwrap();
-        std::fs::write(base.join("alfa").join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            base.join("alfa").join(".git").join("HEAD"),
+            "ref: refs/heads/main\n",
+        )
+        .unwrap();
         let (tx, rx) = mpsc::channel();
         let places = Places::new(tmp.0.clone(), base);
         let mut screen = ProjectsScreen::new(places, tmp.store(), tx);
@@ -2072,10 +2467,22 @@ mod tests {
 
     #[test]
     fn head_parses_branch_and_detached() {
-        assert_eq!(Head::parse("ref: refs/heads/main\n"), Some(Head::Branch("main".into())));
-        assert_eq!(Head::parse("ref: refs/heads/feature/x"), Some(Head::Branch("feature/x".into())));
-        assert_eq!(Head::parse("ref: refs/remotes/o/m"), Some(Head::Branch("refs/remotes/o/m".into())));
-        assert_eq!(Head::parse("0123456789abcdef0123456789abcdef01234567\n"), Some(Head::Detached("0123456".into())));
+        assert_eq!(
+            Head::parse("ref: refs/heads/main\n"),
+            Some(Head::Branch("main".into()))
+        );
+        assert_eq!(
+            Head::parse("ref: refs/heads/feature/x"),
+            Some(Head::Branch("feature/x".into()))
+        );
+        assert_eq!(
+            Head::parse("ref: refs/remotes/o/m"),
+            Some(Head::Branch("refs/remotes/o/m".into()))
+        );
+        assert_eq!(
+            Head::parse("0123456789abcdef0123456789abcdef01234567\n"),
+            Some(Head::Detached("0123456".into()))
+        );
         assert_eq!(Head::parse("ref: "), None);
         assert_eq!(Head::parse("basura"), None);
         assert_eq!(Head::parse(""), None);
@@ -2090,10 +2497,21 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         assert_eq!(git_dir(&repo), Some(repo.join(".git")));
         let linked = tmp.dir("linked");
-        std::fs::write(linked.join(".git"), "gitdir: ../repo/.git/worktrees/linked\n").unwrap();
-        assert_eq!(git_dir(&linked), Some(linked.join("../repo/.git/worktrees/linked")));
+        std::fs::write(
+            linked.join(".git"),
+            "gitdir: ../repo/.git/worktrees/linked\n",
+        )
+        .unwrap();
+        assert_eq!(
+            git_dir(&linked),
+            Some(linked.join("../repo/.git/worktrees/linked"))
+        );
         let absolute = tmp.dir("absolute");
-        std::fs::write(absolute.join(".git"), format!("gitdir: {}", repo.join(".git").display())).unwrap();
+        std::fs::write(
+            absolute.join(".git"),
+            format!("gitdir: {}", repo.join(".git").display()),
+        )
+        .unwrap();
         assert_eq!(git_dir(&absolute), Some(repo.join(".git")));
     }
 
@@ -2148,7 +2566,9 @@ mod tests {
         type_text(&mut screen, "ET");
         assert_eq!(names(&screen), vec!["beta"]);
         assert_eq!(screen.selected().map(|p| p.name.as_str()), Some("beta"));
-        assert!(matches!(screen.key(KeyCode::Enter.into()), Outcome::Open(p) if p.ends_with("beta")));
+        assert!(
+            matches!(screen.key(KeyCode::Enter.into()), Outcome::Open(p) if p.ends_with("beta"))
+        );
         type_text(&mut screen, "zz");
         assert!(names(&screen).is_empty());
         assert!(matches!(screen.key(KeyCode::Esc.into()), Outcome::None));
@@ -2161,7 +2581,9 @@ mod tests {
     fn recent_and_local_are_grouped() {
         let tmp = TempDir::new();
         let (mut screen, _rx) = screen(&tmp);
-        screen.remember(&tmp.0.join("base").join("gamma-web")).unwrap();
+        screen
+            .remember(&tmp.0.join("base").join("gamma-web"))
+            .unwrap();
         screen.reload();
         let headers: Vec<&str> = screen
             .rows
@@ -2173,7 +2595,10 @@ mod tests {
             .collect();
         assert_eq!(headers, vec!["RECIENTES", "LOCALES"]);
         assert_eq!(names(&screen), vec!["gamma-web", "alfa", "beta"]);
-        assert_eq!(screen.selected().map(|p| p.name.as_str()), Some("gamma-web"));
+        assert_eq!(
+            screen.selected().map(|p| p.name.as_str()),
+            Some("gamma-web")
+        );
         screen.key(KeyCode::Down.into());
         assert_eq!(screen.selected().map(|p| p.name.as_str()), Some("alfa"));
     }
@@ -2214,7 +2639,12 @@ mod tests {
 
     #[test]
     fn buttons_shorten_then_wrap() {
-        let full = ["Abrir carpeta", "Clonar repositorio", "Mis repositorios de GitHub", "Cerrar sesión"];
+        let full = [
+            "Abrir carpeta",
+            "Clonar repositorio",
+            "Mis repositorios de GitHub",
+            "Cerrar sesión",
+        ];
         let short = ["Abrir", "Clonar", "Mis repos", "Cerrar sesión"];
         let (cells, compact) = button_cells(120, &full, &short);
         assert!(!compact);
@@ -2236,8 +2666,20 @@ mod tests {
         let mut wide = Buffer::empty(Rect::new(0, 0, 130, 30));
         screen.render(Rect::new(1, 1, 128, 28), &mut wide, &theme);
         let text = dump(&wide);
-        assert!(!text.lines().any(|l| l.trim_start().starts_with("Proyectos")));
-        for needle in ["buscar proyectos", "LOCALES", "⎇ main", "Último commit", "Abrir carpeta", "Mis repositorios de GitHub", "Tab acciones"] {
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.trim_start().starts_with("Proyectos"))
+        );
+        for needle in [
+            "buscar proyectos",
+            "LOCALES",
+            "⎇ main",
+            "Último commit",
+            "Abrir carpeta",
+            "Mis repositorios de GitHub",
+            "Tab acciones",
+        ] {
             assert!(text.contains(needle), "falta {needle}:\n{text}");
         }
         assert_eq!(screen.hits.buttons.len(), 4);

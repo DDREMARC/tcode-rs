@@ -10,8 +10,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 
-use crate::theme::Theme;
 use crate::Msg;
+use crate::theme::Theme;
 
 pub const CREATOR: &str = "DDREMARC";
 pub const ASSISTANT: &str = "Claude (Anthropic)";
@@ -56,7 +56,8 @@ impl Logo {
         for line in text.lines() {
             match line.strip_prefix("colors:") {
                 Some(list) => {
-                    let colors: Vec<Color> = list.split_whitespace().filter_map(Self::color).collect();
+                    let colors: Vec<Color> =
+                        list.split_whitespace().filter_map(Self::color).collect();
                     if !colors.is_empty() {
                         logo.colors = colors;
                     }
@@ -99,14 +100,22 @@ impl Logo {
     }
 
     fn painted(&self) -> Vec<Line<'static>> {
-        let width = self.art.iter().map(|l| Line::raw(l.as_str()).width()).max().unwrap_or(0);
+        let width = self
+            .art
+            .iter()
+            .map(|l| Line::raw(l.as_str()).width())
+            .max()
+            .unwrap_or(0);
         self.art
             .iter()
             .enumerate()
             .map(|(row, text)| {
                 let color = self.colors[row * self.colors.len() / self.art.len()];
                 let pad = width - Line::raw(text.as_str()).width();
-                Line::styled(format!("{text}{}", " ".repeat(pad)), Style::default().fg(color).add_modifier(Modifier::BOLD))
+                Line::styled(
+                    format!("{text}{}", " ".repeat(pad)),
+                    Style::default().fg(color).add_modifier(Modifier::BOLD),
+                )
             })
             .collect()
     }
@@ -114,11 +123,14 @@ impl Logo {
     pub fn lines(area: Rect, spare: u16) -> Vec<Line<'static>> {
         let logo = Self::current();
         let full = logo.painted();
-        let fits = full.iter().all(|l| l.width() <= area.width as usize) && full.len() as u16 + spare <= area.height;
+        let fits = full.iter().all(|l| l.width() <= area.width as usize)
+            && full.len() as u16 + spare <= area.height;
         if fits {
             return full;
         }
-        let style = Style::default().fg(logo.colors[logo.colors.len() / 2]).add_modifier(Modifier::BOLD);
+        let style = Style::default()
+            .fg(logo.colors[logo.colors.len() / 2])
+            .add_modifier(Modifier::BOLD);
         vec![Line::styled("T-CODE", style)]
     }
 
@@ -126,8 +138,14 @@ impl Logo {
         let dim = Style::default().fg(theme.dim);
         let name = Style::default().fg(theme.main).add_modifier(Modifier::BOLD);
         vec![
-            Line::from(vec![Span::styled("Creado por ", dim), Span::styled(CREATOR, name)]),
-            Line::from(vec![Span::styled("con ", dim), Span::styled(ASSISTANT, name)]),
+            Line::from(vec![
+                Span::styled("Creado por ", dim),
+                Span::styled(CREATOR, name),
+            ]),
+            Line::from(vec![
+                Span::styled("con ", dim),
+                Span::styled(ASSISTANT, name),
+            ]),
         ]
     }
 
@@ -149,7 +167,12 @@ pub struct Splash {
 
 impl Splash {
     pub fn new() -> Self {
-        Self { started: Instant::now(), loaded: false, skipped: false, stop: Arc::new(AtomicBool::new(false)) }
+        Self {
+            started: Instant::now(),
+            loaded: false,
+            skipped: false,
+            stop: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     pub fn start(tx: Sender<Msg>) -> Self {
@@ -184,20 +207,30 @@ impl Splash {
 
     fn progress_at(&self, elapsed: Duration) -> f64 {
         let ratio = (elapsed.as_secs_f64() / MIN_SHOWN.as_secs_f64()).min(1.0);
-        if self.loaded { ratio } else { ratio.min(CAP_UNLOADED) }
+        if self.loaded {
+            ratio
+        } else {
+            ratio.min(CAP_UNLOADED)
+        }
     }
 
     fn bar(&self, theme: &Theme, elapsed: Duration) -> Line<'static> {
         let filled = (self.progress_at(elapsed) * BAR_WIDTH as f64).round() as usize;
         Line::from(vec![
             Span::styled("━".repeat(filled), Style::default().fg(theme.main)),
-            Span::styled("━".repeat(BAR_WIDTH - filled), Style::default().fg(theme.guide)),
+            Span::styled(
+                "━".repeat(BAR_WIDTH - filled),
+                Style::default().fg(theme.guide),
+            ),
         ])
     }
 
     fn spinner(&self, theme: &Theme, elapsed: Duration) -> Line<'static> {
         let frame = (elapsed.as_millis() / TICK.as_millis()) as usize % SPINNER.len();
-        Line::styled(format!("{} cargando…", SPINNER[frame]), Style::default().fg(theme.dim))
+        Line::styled(
+            format!("{} cargando…", SPINNER[frame]),
+            Style::default().fg(theme.dim),
+        )
     }
 
     fn content(&self, area: Rect, theme: &Theme) -> Vec<Line<'static>> {
@@ -220,7 +253,9 @@ impl Splash {
         let height = (lines.len() as u16).min(area.height);
         let top = area.y + (area.height - height) / 2;
         let rect = Rect::new(area.x, top, area.width, height);
-        Paragraph::new(lines).alignment(Alignment::Center).render(rect, buf);
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .render(rect, buf);
     }
 }
 

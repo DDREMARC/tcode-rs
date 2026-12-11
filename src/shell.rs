@@ -8,14 +8,20 @@ pub enum Shell {
 
 impl Shell {
     pub fn native() -> Self {
-        if cfg!(windows) { Shell::PowerShell } else { Shell::Posix }
+        if cfg!(windows) {
+            Shell::PowerShell
+        } else {
+            Shell::Posix
+        }
     }
 
     pub fn quote(self, text: &str) -> String {
         match self {
             Shell::Posix => {
                 let safe = !text.is_empty()
-                    && text.chars().all(|c| c.is_ascii_alphanumeric() || "@%+=:,./-_".contains(c));
+                    && text
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "@%+=:,./-_".contains(c));
                 if safe {
                     text.to_string()
                 } else {
@@ -25,7 +31,9 @@ impl Shell {
             Shell::PowerShell => {
                 let safe = !text.is_empty()
                     && !text.starts_with('-')
-                    && text.chars().all(|c| c.is_ascii_alphanumeric() || ":./-_\\".contains(c));
+                    && text
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || ":./-_\\".contains(c));
                 if safe {
                     return text.to_string();
                 }
@@ -53,7 +61,10 @@ impl Shell {
     pub fn mkdir_p(self, dir: &str) -> String {
         match self {
             Shell::Posix => format!("mkdir -p {}", self.quote(dir)),
-            Shell::PowerShell => format!("New-Item -ItemType Directory -Force -Path {} | Out-Null", self.quote(dir)),
+            Shell::PowerShell => format!(
+                "New-Item -ItemType Directory -Force -Path {} | Out-Null",
+                self.quote(dir)
+            ),
         }
     }
 
@@ -78,7 +89,14 @@ impl Shell {
         match (self, text.is_empty()) {
             (Shell::Posix, true) => "echo".to_string(),
             (Shell::Posix, false) => format!("echo {}", self.quote(text)),
-            (Shell::PowerShell, _) => format!("Write-Host {}", if text.is_empty() { "''".to_string() } else { self.quote(text) }),
+            (Shell::PowerShell, _) => format!(
+                "Write-Host {}",
+                if text.is_empty() {
+                    "''".to_string()
+                } else {
+                    self.quote(text)
+                }
+            ),
         }
     }
 
@@ -90,7 +108,11 @@ impl Shell {
             Shell::PowerShell => {
                 let mut out = String::new();
                 for step in steps.iter().rev() {
-                    out = if out.is_empty() { step.clone() } else { format!("{step}; if ($?) {{ {out} }}") };
+                    out = if out.is_empty() {
+                        step.clone()
+                    } else {
+                        format!("{step}; if ($?) {{ {out} }}")
+                    };
                 }
                 out
             }
@@ -130,9 +152,18 @@ mod tests {
     #[test]
     fn strips_verbatim_prefix() {
         use std::path::PathBuf;
-        assert_eq!(plain_path(PathBuf::from(r"\\?\C:\a\b")), PathBuf::from(r"C:\a\b"));
-        assert_eq!(plain_path(PathBuf::from(r"\\?\UNC\srv\x")), PathBuf::from(r"\\?\UNC\srv\x"));
-        assert_eq!(plain_path(PathBuf::from("/home/u")), PathBuf::from("/home/u"));
+        assert_eq!(
+            plain_path(PathBuf::from(r"\\?\C:\a\b")),
+            PathBuf::from(r"C:\a\b")
+        );
+        assert_eq!(
+            plain_path(PathBuf::from(r"\\?\UNC\srv\x")),
+            PathBuf::from(r"\\?\UNC\srv\x")
+        );
+        assert_eq!(
+            plain_path(PathBuf::from("/home/u")),
+            PathBuf::from("/home/u")
+        );
     }
 
     #[test]
@@ -157,14 +188,20 @@ mod tests {
     fn chains() {
         let steps = vec!["a".to_string(), "b".to_string(), "c".to_string()];
         assert_eq!(Shell::Posix.chain(&steps), "a && b && c");
-        assert_eq!(Shell::PowerShell.chain(&steps), "a; if ($?) { b; if ($?) { c } }");
+        assert_eq!(
+            Shell::PowerShell.chain(&steps),
+            "a; if ($?) { b; if ($?) { c } }"
+        );
         assert_eq!(Shell::PowerShell.chain(&steps[..1]), "a");
     }
 
     #[test]
     fn cd_and_echo() {
         assert_eq!(Shell::Posix.cd("/x y"), "cd -- '/x y'");
-        assert_eq!(Shell::PowerShell.cd("C:\\x y"), "Set-Location -LiteralPath 'C:\\x y'");
+        assert_eq!(
+            Shell::PowerShell.cd("C:\\x y"),
+            "Set-Location -LiteralPath 'C:\\x y'"
+        );
         assert_eq!(Shell::Posix.echo(""), "echo");
         assert_eq!(Shell::PowerShell.echo(""), "Write-Host ''");
     }

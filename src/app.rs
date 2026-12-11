@@ -11,6 +11,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::{DefaultTerminal, Frame};
 
+use crate::Msg;
 use crate::about::{About, Welcome};
 use crate::clipboard::Clipboard;
 use crate::editor::Editors;
@@ -23,9 +24,13 @@ use crate::runner;
 use crate::splash::{Logo, Splash};
 use crate::term::Term;
 use crate::theme::Theme;
-use crate::Msg;
 
-const CHIPS: &[(&str, &str)] = &[("F1", "ayuda"), ("F6", "proyectos"), ("F3", "editor"), ("F4", "terminal")];
+const CHIPS: &[(&str, &str)] = &[
+    ("F1", "ayuda"),
+    ("F6", "proyectos"),
+    ("F3", "editor"),
+    ("F4", "terminal"),
+];
 
 const EXPLORER_HINTS: &[(&str, &str)] = &[
     ("n", "archivo"),
@@ -82,7 +87,14 @@ impl Button {
         (key.chars().count() + label.chars().count() + 3) as u16
     }
 
-    fn render(f: &mut Frame, area: Rect, key: &str, label: &str, theme: &Theme, active: bool) -> Self {
+    fn render(
+        f: &mut Frame,
+        area: Rect,
+        key: &str,
+        label: &str,
+        theme: &Theme,
+        active: bool,
+    ) -> Self {
         let (key_style, label_style) = if active {
             let style = Style::default().fg(theme.on_main).bg(theme.main);
             (style.add_modifier(Modifier::BOLD), style)
@@ -94,7 +106,10 @@ impl Button {
             Span::styled(format!(" {label} "), label_style),
         ]);
         f.render_widget(line, area);
-        Self { area, key: key_event(key) }
+        Self {
+            area,
+            key: key_event(key),
+        }
     }
 }
 
@@ -109,7 +124,11 @@ fn key_event(name: &str) -> KeyEvent {
         "Supr" => KeyCode::Delete.into(),
         _ => {
             let c = name.chars().next().unwrap_or(' ');
-            let shift = if c.is_uppercase() { KeyModifiers::SHIFT } else { KeyModifiers::NONE };
+            let shift = if c.is_uppercase() {
+                KeyModifiers::SHIFT
+            } else {
+                KeyModifiers::NONE
+            };
             KeyEvent::new(KeyCode::Char(c), shift)
         }
     }
@@ -179,7 +198,11 @@ impl App {
         let areas = panes.layout(Rect::new(0, 0, size.width, size.height));
         Editors::preload(tx.clone());
         let splash = Splash::start(tx.clone());
-        let shell = if areas.term_inner.is_empty() { areas.body } else { areas.term_inner };
+        let shell = if areas.term_inner.is_empty() {
+            areas.body
+        } else {
+            areas.term_inner
+        };
         let term = Term::spawn(shell.height.max(1), shell.width.max(1), &root, tx.clone())?;
         std::thread::spawn(move || {
             while let Ok(ev) = event::read() {
@@ -197,7 +220,11 @@ impl App {
             open_armed: None,
             clipboard: Clipboard::new(),
             quit_armed: false,
-            focus: if panes.explorer_shown() { Focus::Explorer } else { Focus::Editor },
+            focus: if panes.explorer_shown() {
+                Focus::Explorer
+            } else {
+                Focus::Editor
+            },
             status: String::new(),
             panes,
             theme,
@@ -278,7 +305,10 @@ impl App {
 
     fn bar_head(&self) -> Line<'static> {
         let theme = &self.theme;
-        let pill = Style::default().fg(theme.on_main).bg(theme.main).add_modifier(Modifier::BOLD);
+        let pill = Style::default()
+            .fg(theme.on_main)
+            .bg(theme.main)
+            .add_modifier(Modifier::BOLD);
         let mut spans = vec![Span::styled(" TCode ", pill)];
         if let Some(name) = self.project.as_ref().and_then(|p| p.file_name()) {
             spans.push(Span::styled(" · ", Style::default().fg(theme.dim)));
@@ -305,26 +335,43 @@ impl App {
                 break;
             }
             let area = Rect::new(x, bar.y, width, 1);
-            self.buttons.push(Button::render(f, area, key, label, &self.theme, active == Some(*key)));
+            self.buttons.push(Button::render(
+                f,
+                area,
+                key,
+                label,
+                &self.theme,
+                active == Some(*key),
+            ));
             x += width + 1;
         }
         if bar.width >= quit {
             let area = Rect::new(bar.right() - quit, bar.y, quit, 1);
-            self.buttons.push(Button::render(f, area, QUIT, "salir", &self.theme, false));
+            self.buttons
+                .push(Button::render(f, area, QUIT, "salir", &self.theme, false));
         }
     }
 
     fn draw_status(&mut self, f: &mut Frame, area: Rect) {
         let theme = &self.theme;
         if let Some(text) = self.prompt_text() {
-            let span = Span::styled(format!(" {text}"), Style::default().fg(theme.main).add_modifier(Modifier::BOLD));
+            let span = Span::styled(
+                format!(" {text}"),
+                Style::default().fg(theme.main).add_modifier(Modifier::BOLD),
+            );
             f.render_widget(Line::from(span), area);
             return;
         }
         let mut x = area.x + 1;
         if !self.status.is_empty() {
-            let line = Line::from(Span::styled(format!(" {}", self.status), Style::default().fg(theme.warn)));
-            x = area.x.saturating_add(u16::try_from(line.width()).unwrap_or(u16::MAX)).saturating_add(2);
+            let line = Line::from(Span::styled(
+                format!(" {}", self.status),
+                Style::default().fg(theme.warn),
+            ));
+            x = area
+                .x
+                .saturating_add(u16::try_from(line.width()).unwrap_or(u16::MAX))
+                .saturating_add(2);
             f.render_widget(line, area);
         }
         for (key, label) in self.hints() {
@@ -333,7 +380,8 @@ impl App {
                 break;
             }
             let rect = Rect::new(x, area.y, width, 1);
-            self.buttons.push(Button::render(f, rect, key, label, &self.theme, false));
+            self.buttons
+                .push(Button::render(f, rect, key, label, &self.theme, false));
             x += width + 1;
         }
     }
@@ -353,7 +401,8 @@ impl App {
         }
         let focused = self.focus == Focus::Explorer;
         f.render_widget(self.theme.frame(" Archivos ", focused), a.explorer);
-        self.explorer.render(a.explorer_inner, f.buffer_mut(), focused, &self.theme);
+        self.explorer
+            .render(a.explorer_inner, f.buffer_mut(), focused, &self.theme);
     }
 
     fn draw_editor(&mut self, f: &mut Frame, a: &Areas) {
@@ -361,26 +410,43 @@ impl App {
             return;
         }
         let focused = self.focus == Focus::Editor;
-        let title = if self.editors.is_empty() { " Editor " } else { "" };
+        let title = if self.editors.is_empty() {
+            " Editor "
+        } else {
+            ""
+        };
         f.render_widget(self.theme.frame(title, focused), a.editor);
         if self.editors.is_empty() {
             Welcome::render(a.editor_inner, f.buffer_mut(), &self.theme);
         }
-        let tabs = Rect::new(a.editor.x + 2, a.editor.y, a.editor.width.saturating_sub(4), 1);
+        let tabs = Rect::new(
+            a.editor.x + 2,
+            a.editor.y,
+            a.editor.width.saturating_sub(4),
+            1,
+        );
         self.editors.render_tabs(tabs, f.buffer_mut(), &self.theme);
-        self.editors.render(a.editor_inner, f.buffer_mut(), focused, &self.theme);
+        self.editors
+            .render(a.editor_inner, f.buffer_mut(), focused, &self.theme);
         if let Some(position) = self.editors.position() {
             let text = format!(" {position} ");
             let width = text.chars().count() as u16;
             if a.editor.width > width + 4 {
-                let style = Style::default().fg(if focused { self.theme.main } else { self.theme.dim });
-                f.buffer_mut().set_string(a.editor.right() - width - 2, a.editor.bottom() - 1, text, style);
+                let style = Style::default().fg(if focused {
+                    self.theme.main
+                } else {
+                    self.theme.dim
+                });
+                f.buffer_mut().set_string(
+                    a.editor.right() - width - 2,
+                    a.editor.bottom() - 1,
+                    text,
+                    style,
+                );
             }
         }
-        if focused {
-            if let Some(pos) = self.editors.cursor() {
-                f.set_cursor_position(pos);
-            }
+        if focused && let Some(pos) = self.editors.cursor() {
+            f.set_cursor_position(pos);
         }
     }
 
@@ -391,17 +457,18 @@ impl App {
         let focused = self.focus == Focus::Terminal;
         f.render_widget(self.theme.frame(" Terminal ", focused), a.term);
         self.term.render(a.term_inner, f.buffer_mut());
-        if focused {
-            if let Some(pos) = self.term.cursor(a.term_inner) {
-                f.set_cursor_position(pos);
-            }
+        if focused && let Some(pos) = self.term.cursor(a.term_inner) {
+            f.set_cursor_position(pos);
         }
     }
 
     fn handle(&mut self, msg: Msg) -> Flow {
         match msg {
             Msg::Exit if !self.editors.any_modified() => return Flow::Quit,
-            Msg::Exit => self.status = "La terminal se cerró y hay cambios sin guardar: guarda y sal con Ctrl+Q".into(),
+            Msg::Exit => {
+                self.status =
+                    "La terminal se cerró y hay cambios sin guardar: guarda y sal con Ctrl+Q".into()
+            }
             Msg::Pty(bytes) => self.term.feed(&bytes),
             Msg::Tick => self.on_tick(),
             Msg::Loaded => self.on_loaded(),
@@ -512,7 +579,10 @@ impl App {
     }
 
     fn save_prefs(&mut self) {
-        let prefs = Prefs { theme: self.theme.name.to_string(), sizes: self.panes.sizes() };
+        let prefs = Prefs {
+            theme: self.theme.name.to_string(),
+            sizes: self.panes.sizes(),
+        };
         if self.store.set_ui(prefs.fields()).is_err() {
             self.status = "No se pudieron guardar las preferencias".into();
         }
@@ -521,7 +591,13 @@ impl App {
     fn on_paste(&mut self, text: &str) {
         if let Some(modal) = &mut self.modal {
             if let Modal::Input { text: buffer, .. } = modal {
-                buffer.extend(text.lines().next().unwrap_or("").chars().filter(|c| !c.is_control()));
+                buffer.extend(
+                    text.lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .filter(|c| !c.is_control()),
+                );
             }
             return;
         }
@@ -575,7 +651,9 @@ impl App {
 
     fn open_project(&mut self, path: PathBuf) {
         if self.editors.any_modified() && self.open_armed.as_ref() != Some(&path) {
-            self.status = "Hay cambios sin guardar: repite la acción para abrir el proyecto y descartarlos".into();
+            self.status =
+                "Hay cambios sin guardar: repite la acción para abrir el proyecto y descartarlos"
+                    .into();
             self.open_armed = Some(path);
             return;
         }
@@ -596,7 +674,8 @@ impl App {
             self.status = "La terminal está ocupada: no se cambió su carpeta".into();
             return;
         }
-        self.term.run(&crate::shell::Shell::native().cd(&root.to_string_lossy()));
+        self.term
+            .run(&crate::shell::Shell::native().cd(&root.to_string_lossy()));
     }
 
     fn on_about_key(&mut self, k: KeyEvent) -> Flow {
@@ -644,9 +723,18 @@ impl App {
     fn ask(&mut self, ask: Ask) {
         let modal = match ask {
             Ask::Delete(path) => Modal::Confirm(path),
-            Ask::Rename(ref path) => Modal::Input { text: Files::name_of(path), ask },
-            Ask::FindInFile => Modal::Input { text: self.last_find.clone(), ask },
-            other => Modal::Input { ask: other, text: String::new() },
+            Ask::Rename(ref path) => Modal::Input {
+                text: Files::name_of(path),
+                ask,
+            },
+            Ask::FindInFile => Modal::Input {
+                text: self.last_find.clone(),
+                ask,
+            },
+            other => Modal::Input {
+                ask: other,
+                text: String::new(),
+            },
         };
         self.modal = Some(modal);
     }
@@ -654,13 +742,18 @@ impl App {
     fn prompt_text(&self) -> Option<String> {
         match self.modal.as_ref()? {
             Modal::Input { ask, text } => Some(format!("{} {text}▏", ask.label())),
-            Modal::Confirm(path) => Some(format!("¿Borrar {}? s = sí · n = no", Files::name_of(path))),
+            Modal::Confirm(path) => {
+                Some(format!("¿Borrar {}? s = sí · n = no", Files::name_of(path)))
+            }
         }
     }
 
     fn on_modal_key(&mut self, k: KeyEvent) {
-        let Some(modal) = self.modal.take() else { return };
-        let typed = k.modifiers.contains(KeyModifiers::CONTROL) == k.modifiers.contains(KeyModifiers::ALT)
+        let Some(modal) = self.modal.take() else {
+            return;
+        };
+        let typed = k.modifiers.contains(KeyModifiers::CONTROL)
+            == k.modifiers.contains(KeyModifiers::ALT)
             || !k.modifiers.contains(KeyModifiers::CONTROL);
         match modal {
             Modal::Input { ask, mut text } => match k.code {
@@ -692,7 +785,8 @@ impl App {
                     self.explorer.reveal(&path);
                     let name = Files::name_of(&path);
                     self.on_action(Action::Open(path));
-                    self.status = format!("Creado {name}: ya estás en el editor · F2 vuelve a archivos");
+                    self.status =
+                        format!("Creado {name}: ya estás en el editor · F2 vuelve a archivos");
                 }
                 Err(e) => self.status = e,
             },
@@ -716,9 +810,13 @@ impl App {
     }
 
     fn find_in_file(&mut self, text: String) {
-        let Some(editor) = self.editors.active_mut() else { return };
+        let Some(editor) = self.editors.active_mut() else {
+            return;
+        };
         self.status = match editor.find_next(&text) {
-            Some((line, count)) => format!("Línea {line} · {count} coincidencias · Ctrl+F y Enter para la siguiente"),
+            Some((line, count)) => {
+                format!("Línea {line} · {count} coincidencias · Ctrl+F y Enter para la siguiente")
+            }
             None => format!("Sin coincidencias para {text}"),
         };
         self.last_find = text;
@@ -780,15 +878,20 @@ impl App {
         };
         let path = editor.path().to_path_buf();
         let Some(command) = runner::command_for(&path, &root) else {
-            let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy()));
-            self.status = format!("No sé cómo ejecutar {}", ext.unwrap_or_else(|| editor.name().to_string()));
+            let ext = path
+                .extension()
+                .map(|e| format!(".{}", e.to_string_lossy()));
+            self.status = format!(
+                "No sé cómo ejecutar {}",
+                ext.unwrap_or_else(|| editor.name().to_string())
+            );
             return;
         };
-        if editor.modified() {
-            if let Err(e) = editor.save() {
-                self.status = format!("Error al guardar: {e}");
-                return;
-            }
+        if editor.modified()
+            && let Err(e) = editor.save()
+        {
+            self.status = format!("Error al guardar: {e}");
+            return;
         }
         if self.term.busy() {
             self.status = "La terminal está ocupada con otro programa".into();
@@ -802,8 +905,14 @@ impl App {
     }
 
     fn copy(&mut self, cut: bool) {
-        let Some(editor) = self.editors.active_mut() else { return };
-        let text = if cut { editor.cut_selection() } else { editor.selected_text() };
+        let Some(editor) = self.editors.active_mut() else {
+            return;
+        };
+        let text = if cut {
+            editor.cut_selection()
+        } else {
+            editor.selected_text()
+        };
         if let Some(text) = text {
             self.clipboard.copy(&text);
         }
@@ -811,7 +920,9 @@ impl App {
 
     // Copia la selección de la terminal; false si no hay.
     fn copy_term(&mut self) -> bool {
-        let Some(text) = self.term.selection_text() else { return false };
+        let Some(text) = self.term.selection_text() else {
+            return false;
+        };
         self.copy_text(&text);
         true
     }
@@ -840,7 +951,8 @@ impl App {
     }
 
     fn on_key(&mut self, k: KeyEvent) -> Flow {
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL) && !k.modifiers.contains(KeyModifiers::ALT);
+        let ctrl =
+            k.modifiers.contains(KeyModifiers::CONTROL) && !k.modifiers.contains(KeyModifiers::ALT);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let in_editor = self.focus == Focus::Editor;
         if !(ctrl && k.code == KeyCode::Char('w')) {
@@ -879,7 +991,9 @@ impl App {
             KeyCode::Char('j') if ctrl => self.toggle_terminal(),
             KeyCode::Char('k') if ctrl => self.toggle_zen(),
             KeyCode::Char('s') if ctrl && in_editor => self.save(),
-            KeyCode::Char('f') if ctrl && in_editor && !self.editors.is_empty() => self.ask(Ask::FindInFile),
+            KeyCode::Char('f') if ctrl && in_editor && !self.editors.is_empty() => {
+                self.ask(Ask::FindInFile)
+            }
             KeyCode::Char('w') if ctrl && in_editor => self.close_tab(),
             KeyCode::F(7) => self.run_file(),
             KeyCode::Char('c' | 'C') if ctrl && shift => {
@@ -939,7 +1053,10 @@ impl App {
             return None;
         }
         let pos = Position::new(m.column, m.row);
-        self.buttons.iter().find(|b| b.area.contains(pos)).map(|b| b.key)
+        self.buttons
+            .iter()
+            .find(|b| b.area.contains(pos))
+            .map(|b| b.key)
     }
 
     /// Pulsa un botón: cierra la ayuda si hace falta y simula la tecla.
@@ -968,17 +1085,25 @@ impl App {
             MouseEventKind::Drag(MouseButton::Left) if self.term.selecting() => {
                 self.term.select_drag(a.term_inner, m.column, m.row);
             }
-            MouseEventKind::Up(MouseButton::Left) if self.term.selecting() => self.end_term_selection(),
+            MouseEventKind::Up(MouseButton::Left) if self.term.selecting() => {
+                self.end_term_selection()
+            }
             MouseEventKind::Drag(MouseButton::Left) => self.editors.mouse_drag(m.column, m.row),
             MouseEventKind::Up(MouseButton::Left) => self.editors.mouse_up(),
-            MouseEventKind::Down(MouseButton::Left) if a.explorer.contains(pos) => self.click_explorer(m.row),
+            MouseEventKind::Down(MouseButton::Left) if a.explorer.contains(pos) => {
+                self.click_explorer(m.row)
+            }
             MouseEventKind::Down(MouseButton::Left) if a.term_inner.contains(pos) => {
                 self.set_focus(Focus::Terminal);
                 self.term.select_start(a.term_inner, m.column, m.row);
             }
             MouseEventKind::Down(_) if a.term.contains(pos) => self.set_focus(Focus::Terminal),
-            MouseEventKind::Down(MouseButton::Left) if a.editor.contains(pos) => self.set_focus(Focus::Editor),
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => self.scroll_at(pos, m.kind == MouseEventKind::ScrollUp),
+            MouseEventKind::Down(MouseButton::Left) if a.editor.contains(pos) => {
+                self.set_focus(Focus::Editor)
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                self.scroll_at(pos, m.kind == MouseEventKind::ScrollUp)
+            }
             _ => {}
         }
     }

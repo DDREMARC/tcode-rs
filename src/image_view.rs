@@ -46,7 +46,13 @@ impl ImageView {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
-        Ok(Self { path: path.to_path_buf(), name, size, source: Self::shrink(full), cache: None })
+        Ok(Self {
+            path: path.to_path_buf(),
+            name,
+            size,
+            source: Self::shrink(full),
+            cache: None,
+        })
     }
 
     fn decode(path: &Path) -> Result<RgbaImage, String> {
@@ -100,7 +106,11 @@ impl ImageView {
         if self.cache.as_ref().is_none_or(|(k, _)| *k != key) {
             let room = (area.width as u32, area.height as u32 * 2);
             let (w, h) = Self::fit(self.source.dimensions(), room);
-            let filter = if w < self.source.width() { FilterType::Triangle } else { FilterType::Nearest };
+            let filter = if w < self.source.width() {
+                FilterType::Triangle
+            } else {
+                FilterType::Nearest
+            };
             self.cache = Some((key, imageops::resize(&self.source, w, h, filter)));
         }
         &self.cache.as_ref().expect("caché recién creada").1
@@ -173,7 +183,11 @@ mod tests {
         let path = temp("rojo-azul.png");
         // Mitad de arriba roja, mitad de abajo azul.
         let img = RgbaImage::from_fn(4, 4, |_, y| {
-            if y < 2 { Rgba([255, 0, 0, 255]) } else { Rgba([0, 0, 255, 255]) }
+            if y < 2 {
+                Rgba([255, 0, 0, 255])
+            } else {
+                Rgba([0, 0, 255, 255])
+            }
         });
         img.save(&path).unwrap();
         let mut view = ImageView::open(&path).unwrap();
@@ -184,9 +198,15 @@ mod tests {
         // 4x4 cabe en 8x8 px → 8 celdas x 4 filas, centrado en x=1.
         assert_eq!(buf[(0, 0)].symbol(), " ");
         let cell = &buf[(1, 0)];
-        assert_eq!((cell.symbol(), cell.fg, cell.bg), ("▀", Color::Rgb(255, 0, 0), Color::Rgb(255, 0, 0)));
+        assert_eq!(
+            (cell.symbol(), cell.fg, cell.bg),
+            ("▀", Color::Rgb(255, 0, 0), Color::Rgb(255, 0, 0))
+        );
         let cell = &buf[(8, 3)];
-        assert_eq!((cell.symbol(), cell.fg, cell.bg), ("▀", Color::Rgb(0, 0, 255), Color::Rgb(0, 0, 255)));
+        assert_eq!(
+            (cell.symbol(), cell.fg, cell.bg),
+            ("▀", Color::Rgb(0, 0, 255), Color::Rgb(0, 0, 255))
+        );
         assert_eq!(buf[(9, 3)].symbol(), " ");
         let _ = std::fs::remove_file(&path);
     }
@@ -205,8 +225,14 @@ mod tests {
         let mut buf = Buffer::empty(area);
         view.render(area, &mut buf);
         let green = Color::Rgb(0, 255, 0);
-        assert_eq!((buf[(0, 0)].symbol(), buf[(0, 0)].fg, buf[(0, 0)].bg), ("▀", green, Color::Reset));
-        assert_eq!((buf[(1, 0)].symbol(), buf[(1, 0)].fg, buf[(1, 0)].bg), ("▄", green, Color::Reset));
+        assert_eq!(
+            (buf[(0, 0)].symbol(), buf[(0, 0)].fg, buf[(0, 0)].bg),
+            ("▀", green, Color::Reset)
+        );
+        assert_eq!(
+            (buf[(1, 0)].symbol(), buf[(1, 0)].fg, buf[(1, 0)].bg),
+            ("▄", green, Color::Reset)
+        );
         assert_eq!((buf[(2, 0)].symbol(), buf[(2, 0)].bg), (" ", Color::Reset));
         let _ = std::fs::remove_file(&path);
     }
@@ -214,13 +240,21 @@ mod tests {
     #[test]
     fn caches_scaled_by_area() {
         let path = temp("cache.png");
-        RgbaImage::from_pixel(20, 10, Rgba([1, 2, 3, 255])).save(&path).unwrap();
+        RgbaImage::from_pixel(20, 10, Rgba([1, 2, 3, 255]))
+            .save(&path)
+            .unwrap();
         let mut view = ImageView::open(&path).unwrap();
         let mut buf = Buffer::empty(Rect::new(0, 0, 40, 20));
         view.render(Rect::new(0, 0, 10, 10), &mut buf);
-        assert_eq!(view.cache.as_ref().map(|(k, i)| (*k, i.dimensions())), Some(((10, 10), (10, 5))));
+        assert_eq!(
+            view.cache.as_ref().map(|(k, i)| (*k, i.dimensions())),
+            Some(((10, 10), (10, 5)))
+        );
         view.render(Rect::new(0, 0, 40, 20), &mut buf);
-        assert_eq!(view.cache.as_ref().map(|(k, i)| (*k, i.dimensions())), Some(((40, 20), (40, 20))));
+        assert_eq!(
+            view.cache.as_ref().map(|(k, i)| (*k, i.dimensions())),
+            Some(((40, 20), (40, 20)))
+        );
         let _ = std::fs::remove_file(&path);
     }
 

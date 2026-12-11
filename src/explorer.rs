@@ -9,12 +9,20 @@ use ratatui::style::{Color, Modifier, Style};
 use crate::theme::Theme;
 
 const HIDDEN: &[&str] = &[
-    ".git", "__pycache__", ".venv", "node_modules", ".mypy_cache", ".idea", "target",
+    ".git",
+    "__pycache__",
+    ".venv",
+    "node_modules",
+    ".mypy_cache",
+    ".idea",
+    "target",
 ];
 const SEARCH_LIMIT: usize = 5000;
 
 fn collect_matches(dir: &Path, query: &str, out: &mut Vec<PathBuf>) {
-    let Ok(read) = std::fs::read_dir(dir) else { return };
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut entries: Vec<std::fs::DirEntry> = read.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -81,11 +89,19 @@ impl Node {
         }
         let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
         match ext {
-            "rs" | "java" | "kt" | "go" | "c" | "h" | "cpp" | "cc" | "hpp" | "cs" | "swift" => theme.main,
-            "py" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "php" | "rb" | "lua" | "pl" => theme.warn,
+            "rs" | "java" | "kt" | "go" | "c" | "h" | "cpp" | "cc" | "hpp" | "cs" | "swift" => {
+                theme.main
+            }
+            "py" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "php" | "rb" | "lua" | "pl" => {
+                theme.warn
+            }
             "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" => theme.done,
-            "json" | "toml" | "yaml" | "yml" | "xml" | "ini" | "cfg" | "conf" | "env" | "sql" => theme.info,
-            "md" | "txt" | "rst" | "pdf" | "png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" => theme.advisor,
+            "json" | "toml" | "yaml" | "yml" | "xml" | "ini" | "cfg" | "conf" | "env" | "sql" => {
+                theme.info
+            }
+            "md" | "txt" | "rst" | "pdf" | "png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" => {
+                theme.advisor
+            }
             "html" | "htm" | "css" | "scss" | "vue" | "svelte" => theme.accent,
             _ => theme.text,
         }
@@ -185,7 +201,10 @@ impl Explorer {
         if query.is_empty() {
             return Err("Escribe algo para buscar".into());
         }
-        let previous = self.search.take().filter(|s| s.query == query && !s.hits.is_empty());
+        let previous = self
+            .search
+            .take()
+            .filter(|s| s.query == query && !s.hits.is_empty());
         let (hits, at) = match previous {
             Some(s) => {
                 let at = (s.at + 1) % s.hits.len();
@@ -204,7 +223,11 @@ impl Explorer {
         let total = hits.len();
         self.search = Some(Search { query, hits, at });
         self.reveal(&target);
-        let shown = target.strip_prefix(&self.root).unwrap_or(&target).display().to_string();
+        let shown = target
+            .strip_prefix(&self.root)
+            .unwrap_or(&target)
+            .display()
+            .to_string();
         Ok(format!("{}/{total}  {shown}", at + 1))
     }
 
@@ -213,7 +236,10 @@ impl Explorer {
         if node.is_dir {
             node.path.clone()
         } else {
-            node.path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.root.clone())
+            node.path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.root.clone())
         }
     }
 
@@ -255,7 +281,9 @@ impl Explorer {
         if !self.expanded.contains(dir) {
             return;
         }
-        let Ok(read) = std::fs::read_dir(dir) else { return };
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return;
+        };
         let mut entries: Vec<(bool, String, PathBuf)> = read
             .flatten()
             .filter_map(|e| {
@@ -267,11 +295,21 @@ impl Explorer {
                 Some((path.is_dir(), name, path))
             })
             .collect();
-        entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+        entries.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+        });
         let count = entries.len();
         for (i, (is_dir, name, path)) in entries.into_iter().enumerate() {
             let last = i + 1 == count;
-            self.nodes.push(Node { path: path.clone(), name, depth, is_dir, guides: guides.clone(), last });
+            self.nodes.push(Node {
+                path: path.clone(),
+                name,
+                depth,
+                is_dir,
+                guides: guides.clone(),
+                last,
+            });
             if is_dir {
                 let child = format!("{guides}{}", if last { "   " } else { "│  " });
                 self.walk(&path, depth + 1, child);
@@ -382,7 +420,13 @@ impl Explorer {
             self.clamp();
         }
         let right = area.x + area.width;
-        for (row, node) in self.nodes.iter().enumerate().skip(self.offset).take(area.height as usize) {
+        for (row, node) in self
+            .nodes
+            .iter()
+            .enumerate()
+            .skip(self.offset)
+            .take(area.height as usize)
+        {
             let y = area.y + (row - self.offset) as u16;
             let selected = row == self.selected;
             let bg = match (selected, focused) {
@@ -393,7 +437,15 @@ impl Explorer {
             let row_style = bg.map_or(Style::default(), |c| Style::default().bg(c));
             buf.set_style(Rect::new(area.x, y, area.width, 1), row_style);
             let marker = if selected && focused { "▌" } else { " " };
-            let mut x = buf.set_stringn(area.x, y, marker, area.width as usize, row_style.fg(theme.main)).0;
+            let mut x = buf
+                .set_stringn(
+                    area.x,
+                    y,
+                    marker,
+                    area.width as usize,
+                    row_style.fg(theme.main),
+                )
+                .0;
             let open = self.expanded.contains(&node.path);
             let mut name_style = row_style.fg(node.color(theme));
             if node.depth == 0 {
@@ -407,15 +459,25 @@ impl Explorer {
             let mut pieces: Vec<(String, Style)> = Vec::new();
             if node.depth > 0 {
                 let branch = if node.last { "└─ " } else { "├─ " };
-                pieces.push((format!("{}{branch}", node.guides), row_style.fg(theme.guide)));
+                pieces.push((
+                    format!("{}{branch}", node.guides),
+                    row_style.fg(theme.guide),
+                ));
             }
             if node.is_dir {
                 let arrow = if open { "▾ " } else { "▸ " };
-                let color = if node.depth == 0 { theme.main } else { theme.agent };
+                let color = if node.depth == 0 {
+                    theme.main
+                } else {
+                    theme.agent
+                };
                 pieces.push((arrow.to_string(), row_style.fg(color)));
             }
             if self.icons {
-                pieces.push((format!("{} ", node.icon(open)), row_style.fg(node.color(theme))));
+                pieces.push((
+                    format!("{} ", node.icon(open)),
+                    row_style.fg(node.color(theme)),
+                ));
             }
             pieces.push((node.name.clone(), name_style));
             for (text, style) in pieces {

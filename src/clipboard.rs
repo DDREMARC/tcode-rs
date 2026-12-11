@@ -100,12 +100,12 @@ fn run_copy(cmd: &[&str], text: &str) -> bool {
     let Ok(mut child) = spawned else {
         return false;
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        if stdin.write_all(text.as_bytes()).is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return false;
-        }
+    if let Some(mut stdin) = child.stdin.take()
+        && stdin.write_all(text.as_bytes()).is_err()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return false;
     }
     child.wait().map(|status| status.success()).unwrap_or(false)
 }

@@ -46,7 +46,11 @@ impl Files {
 
     pub fn delete(path: &Path) -> Result<(), String> {
         let meta = fs::symlink_metadata(path).map_err(|e| Self::failure(&e, path))?;
-        let result = if meta.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+        let result = if meta.is_dir() {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        };
         result.map_err(|e| Self::failure(&e, path))
     }
 
@@ -86,13 +90,21 @@ mod tests {
         let dir = scratch("crud");
         let file = Files::create_file(&dir, "a.txt").unwrap();
         assert!(file.is_file());
-        assert!(Files::create_file(&dir, "a.txt").unwrap_err().contains("Ya existe"));
+        assert!(
+            Files::create_file(&dir, "a.txt")
+                .unwrap_err()
+                .contains("Ya existe")
+        );
         let sub = Files::create_dir(&dir, "carpeta").unwrap();
         assert!(sub.is_dir());
         let moved = Files::rename(&file, "b.txt").unwrap();
         assert!(!file.exists() && moved.is_file());
         Files::create_file(&dir, "c.txt").unwrap();
-        assert!(Files::rename(&moved, "c.txt").unwrap_err().contains("Ya existe"));
+        assert!(
+            Files::rename(&moved, "c.txt")
+                .unwrap_err()
+                .contains("Ya existe")
+        );
         Files::create_file(&sub, "dentro.txt").unwrap();
         Files::delete(&sub).unwrap();
         assert!(!sub.exists());

@@ -43,7 +43,12 @@ impl<'a> Runner<'a> {
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        Self { shell, path, root, ext }
+        Self {
+            shell,
+            path,
+            root,
+            ext,
+        }
     }
 
     fn command(&self) -> Option<String> {
@@ -61,7 +66,10 @@ impl<'a> Runner<'a> {
         if self.path.starts_with(self.root) {
             self.root.to_path_buf()
         } else {
-            self.path.parent().map(Path::to_path_buf).unwrap_or_default()
+            self.path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default()
         }
     }
 
@@ -91,7 +99,11 @@ impl<'a> Runner<'a> {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "salida".to_string());
-        let ext = if self.shell == Shell::PowerShell { ".exe" } else { "" };
+        let ext = if self.shell == Shell::PowerShell {
+            ".exe"
+        } else {
+            ""
+        };
         std::env::temp_dir().join(format!("tcode-{stem}{ext}"))
     }
 
@@ -100,7 +112,11 @@ impl<'a> Runner<'a> {
         let file = self.relative_to(base);
         let here = |steps: Vec<String>| Some((base.to_path_buf(), steps));
         if ext == "py" {
-            let interpreter = if self.shell == Shell::PowerShell { "python" } else { "python3" };
+            let interpreter = if self.shell == Shell::PowerShell {
+                "python"
+            } else {
+                "python3"
+            };
             return match self.find_up(base, "pyproject.toml") {
                 Some(_) => here(vec![format!("uv run {file}")]),
                 None => here(vec![format!("{interpreter} {file}")]),
@@ -119,7 +135,15 @@ impl<'a> Runner<'a> {
                 Some(dir) => Some((dir, vec!["cargo run".to_string()])),
                 None => here(vec![format!("rustc {file} -o {out}"), run]),
             },
-            e if OPENABLE.contains(&e) => here(vec![self.shell.open(&self.path.strip_prefix(base).unwrap_or(self.path).to_string_lossy())]),
+            e if OPENABLE.contains(&e) => here(vec![
+                self.shell.open(
+                    &self
+                        .path
+                        .strip_prefix(base)
+                        .unwrap_or(self.path)
+                        .to_string_lossy(),
+                ),
+            ]),
             _ => None,
         }
     }
@@ -132,7 +156,11 @@ impl<'a> Runner<'a> {
                 package_of(&String::from_utf8_lossy(head))
             })
             .unwrap_or_default();
-        let mut src = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut src = self
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
         for _ in &package {
             src = src.parent().map(Path::to_path_buf).unwrap_or_default();
         }
@@ -164,12 +192,23 @@ impl<'a> Runner<'a> {
         let main = class_parts.join(".");
         let out = out_dir.to_string_lossy().into_owned();
         let sh = self.shell;
-        let javac_cp = if has_lib { format!(" -cp {}", sh.quote("lib/*")) } else { String::new() };
-        let run_cp = if has_lib { sh.quote(&format!("{out}{sep}lib/*")) } else { sh.quote(&out) };
+        let javac_cp = if has_lib {
+            format!(" -cp {}", sh.quote("lib/*"))
+        } else {
+            String::new()
+        };
+        let run_cp = if has_lib {
+            sh.quote(&format!("{out}{sep}lib/*"))
+        } else {
+            sh.quote(&out)
+        };
         let argfile = sh.quote(&format!("@{}", list.to_string_lossy()));
         sh.chain(&[
             sh.cd(&proj.to_string_lossy()),
-            format!("javac -encoding UTF-8{javac_cp} -d {} {argfile}", sh.quote(&out)),
+            format!(
+                "javac -encoding UTF-8{javac_cp} -d {} {argfile}",
+                sh.quote(&out)
+            ),
             format!("java -cp {run_cp} {main}"),
         ])
     }
@@ -193,10 +232,15 @@ fn collect_java(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     let Ok(read) = fs::read_dir(dir) else { return };
     for entry in read.flatten() {
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         if kind.is_dir() {
             collect_java(&path, out, depth + 1);
-        } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("java")) {
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("java"))
+        {
             out.push(path);
         }
     }
@@ -252,7 +296,9 @@ mod tests {
         }
 
         fn file(&self, rel: &str, content: &str) -> PathBuf {
-            let path = rel.split('/').fold(self.root.clone(), |p, part| p.join(part));
+            let path = rel
+                .split('/')
+                .fold(self.root.clone(), |p, part| p.join(part));
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, content).unwrap();
             path
@@ -288,7 +334,10 @@ mod tests {
         t.file("pyproject.toml", "");
         let f = t.file("pkg/a.py", "print(1)");
         let rel = Path::new("pkg").join("a.py");
-        assert!(posix(&f, &t.root).ends_with(&format!("uv run {}", Shell::Posix.quote(&rel.to_string_lossy()))));
+        assert!(posix(&f, &t.root).ends_with(&format!(
+            "uv run {}",
+            Shell::Posix.quote(&rel.to_string_lossy())
+        )));
     }
 
     #[test]
@@ -329,7 +378,10 @@ mod tests {
     #[test]
     fn java_with_package() {
         let t = TempTree::new();
-        let f = t.file("proj/src/pkg/Main.java", "package pkg;\npublic class Main {}\n");
+        let f = t.file(
+            "proj/src/pkg/Main.java",
+            "package pkg;\npublic class Main {}\n",
+        );
         t.file("proj/src/pkg/Otro.java", "package pkg;\nclass Otro {}\n");
         let cmd = posix(&f, &t.root);
         assert!(cmd.contains("javac -encoding UTF-8"));
@@ -357,7 +409,10 @@ mod tests {
     fn paths_are_quoted() {
         let t = TempTree::new();
         let f = t.file("con espacio/it's.js", "");
-        let rel = Path::new("con espacio").join("it's.js").to_string_lossy().into_owned();
+        let rel = Path::new("con espacio")
+            .join("it's.js")
+            .to_string_lossy()
+            .into_owned();
         assert!(posix(&f, &t.root).ends_with(&format!("node {}", Shell::Posix.quote(&rel))));
         assert!(ps(&f, &t.root).contains(&format!("node {}", Shell::PowerShell.quote(&rel))));
     }

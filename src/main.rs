@@ -16,7 +16,7 @@ mod theme;
 
 use std::path::PathBuf;
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use ratatui::crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
 };
@@ -33,9 +33,17 @@ pub enum Msg {
 }
 
 fn root_from_args() -> Result<Option<PathBuf>> {
-    let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else { return Ok(None) };
-    let Ok(path) = shell::canonical(&path) else { bail!("tcode: no existe {}", path.display()) };
-    Ok(Some(if path.is_file() { path.parent().unwrap_or(&path).to_path_buf() } else { path }))
+    let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else {
+        return Ok(None);
+    };
+    let Ok(path) = shell::canonical(&path) else {
+        bail!("tcode: no existe {}", path.display())
+    };
+    Ok(Some(if path.is_file() {
+        path.parent().unwrap_or(&path).to_path_buf()
+    } else {
+        path
+    }))
 }
 
 fn main() -> Result<()> {
@@ -43,7 +51,11 @@ fn main() -> Result<()> {
     let mut terminal = ratatui::init();
     execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture)?;
     let result = app::App::new(&terminal, root).and_then(|mut app| app.run(&mut terminal));
-    let _ = execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
+    let _ = execute!(
+        std::io::stdout(),
+        DisableMouseCapture,
+        DisableBracketedPaste
+    );
     ratatui::restore();
     result
 }

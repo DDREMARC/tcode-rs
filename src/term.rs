@@ -5,7 +5,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
@@ -13,8 +13,8 @@ use ratatui::style::{Color, Modifier, Style};
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::shell::Shell;
 use crate::Msg;
+use crate::shell::Shell;
 
 #[derive(Default)]
 pub struct Replies(Vec<u8>);
@@ -35,7 +35,8 @@ impl vt100::Callbacks for Replies {
             (None, 'n') if p == 5 => self.0.extend_from_slice(b"\x1b[0n"),
             (None, 'n') if p == 6 => {
                 let (r, c) = screen.cursor_position();
-                self.0.extend_from_slice(format!("\x1b[{};{}R", r + 1, c + 1).as_bytes());
+                self.0
+                    .extend_from_slice(format!("\x1b[{};{}R", r + 1, c + 1).as_bytes());
             }
             _ => {}
         }
@@ -53,12 +54,21 @@ pub struct Selection {
 
 impl Selection {
     fn at(pos: (u16, u16)) -> Self {
-        Self { anchor: pos, head: pos, held: true, moved: false }
+        Self {
+            anchor: pos,
+            head: pos,
+            held: true,
+            moved: false,
+        }
     }
 
     // Inicio y fin (inclusivo) en orden de lectura.
     pub fn range(&self) -> ((u16, u16), (u16, u16)) {
-        if self.head < self.anchor { (self.head, self.anchor) } else { (self.anchor, self.head) }
+        if self.head < self.anchor {
+            (self.head, self.anchor)
+        } else {
+            (self.anchor, self.head)
+        }
     }
 
     pub fn contains(&self, row: u16, col: u16) -> bool {
@@ -70,7 +80,10 @@ impl Selection {
     pub fn text(&self, screen: &vt100::Screen) -> String {
         let ((r0, c0), (r1, c1)) = self.range();
         let raw = screen.contents_between(r0, c0, r1, c1.saturating_add(1));
-        raw.split('\n').map(str::trim_end).collect::<Vec<_>>().join("\n")
+        raw.split('\n')
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
@@ -135,7 +148,13 @@ impl Pen {
 
     fn sgr(&self, out: &mut String) {
         out.push_str("\x1b[0");
-        for (on, code) in [(self.bold, ";1"), (self.dim, ";2"), (self.italic, ";3"), (self.underline, ";4"), (self.inverse, ";7")] {
+        for (on, code) in [
+            (self.bold, ";1"),
+            (self.dim, ";2"),
+            (self.italic, ";3"),
+            (self.underline, ";4"),
+            (self.inverse, ";7"),
+        ] {
             if on {
                 out.push_str(code);
             }
@@ -194,7 +213,11 @@ fn snapshot(screen: &mut vt100::Screen) -> Snapshot {
     let total = back + usize::from(rows);
     let wrapped: Vec<bool> = (0..total)
         .map(|abs| {
-            let (offset, r) = if abs < back { (back - abs, 0) } else { (0, (abs - back) as u16) };
+            let (offset, r) = if abs < back {
+                (back - abs, 0)
+            } else {
+                (0, (abs - back) as u16)
+            };
             screen.set_scrollback(offset);
             abs + 1 < total && screen.row_wrapped(r)
         })
@@ -213,7 +236,11 @@ fn snapshot(screen: &mut vt100::Screen) -> Snapshot {
     let mut cursor = (0, 0);
     let mut top = (0, 0);
     for (abs, &joined) in wrapped.iter().enumerate() {
-        let (offset, r) = if abs < back { (back - abs, 0) } else { (0, (abs - back) as u16) };
+        let (offset, r) = if abs < back {
+            (back - abs, 0)
+        } else {
+            (0, (abs - back) as u16)
+        };
         screen.set_scrollback(offset);
         if abs == back {
             top = (lines.len(), cur.len());
@@ -226,11 +253,17 @@ fn snapshot(screen: &mut vt100::Screen) -> Snapshot {
             if abs == cursor_abs && c == cc {
                 cursor = (lines.len(), cur.len());
             }
-            let Some(cell) = screen.cell(r, c) else { continue };
+            let Some(cell) = screen.cell(r, c) else {
+                continue;
+            };
             if cell.is_wide_continuation() {
                 continue;
             }
-            cur.push(Glyph { text: cell.contents().to_string(), wide: cell.is_wide(), pen: Pen::of(cell) });
+            cur.push(Glyph {
+                text: cell.contents().to_string(),
+                wide: cell.is_wide(),
+                pen: Pen::of(cell),
+            });
         }
         if abs == cursor_abs && cc >= cols {
             cursor = (lines.len(), cur.len());
@@ -247,7 +280,12 @@ fn snapshot(screen: &mut vt100::Screen) -> Snapshot {
         }
     }
     screen.set_scrollback(saved);
-    Snapshot { lines, cursor, top, fixed }
+    Snapshot {
+        lines,
+        cursor,
+        top,
+        fixed,
+    }
 }
 
 fn place(line: &[Glyph], cols: usize) -> Vec<(usize, usize)> {
@@ -274,7 +312,11 @@ fn reflow(old: &mut vt100::Screen, rows: u16, cols: u16) -> Vec<u8> {
     let hidden = old.hide_cursor();
     let mut snap = snapshot(old);
     let (cl, ci) = snap.cursor;
-    let blank = Glyph { text: String::new(), wide: false, pen: Pen::PLAIN };
+    let blank = Glyph {
+        text: String::new(),
+        wide: false,
+        pen: Pen::PLAIN,
+    };
     if snap.lines.len() <= cl {
         snap.lines.resize(cl + 1, Vec::new());
     }
@@ -296,7 +338,11 @@ fn reflow(old: &mut vt100::Screen, rows: u16, cols: u16) -> Vec<u8> {
     let mut total = 0;
     for (line, pos) in snap.lines.iter().zip(&placed) {
         starts.push(total);
-        total += if line.is_empty() { 1 } else { pos[line.len() - 1].0 + 1 };
+        total += if line.is_empty() {
+            1
+        } else {
+            pos[line.len() - 1].0 + 1
+        };
     }
     let at = |(l, i): (usize, usize)| -> (usize, usize) {
         let pos = &placed[l];
@@ -305,7 +351,11 @@ fn reflow(old: &mut vt100::Screen, rows: u16, cols: u16) -> Vec<u8> {
     };
     let (cursor_row, cursor_col) = at((cl, ci));
     let cursor_col = cursor_col.min(cols - 1);
-    let mut top = if snap.top.0 < snap.lines.len() { at(snap.top).0 } else { cursor_row };
+    let mut top = if snap.top.0 < snap.lines.len() {
+        at(snap.top).0
+    } else {
+        cursor_row
+    };
     top = top.saturating_sub(grew).min(cursor_row);
     if cursor_row >= top + rows {
         top = cursor_row + 1 - rows;
@@ -340,7 +390,11 @@ fn reflow(old: &mut vt100::Screen, rows: u16, cols: u16) -> Vec<u8> {
             out.push('\n');
         }
     }
-    out.push_str(&format!("\x1b[{};{}H", cursor_row - top + 1, cursor_col + 1));
+    out.push_str(&format!(
+        "\x1b[{};{}H",
+        cursor_row - top + 1,
+        cursor_col + 1
+    ));
     out.push_str(&modes);
     if hidden {
         out.push_str("\x1b[?25l");
@@ -355,7 +409,8 @@ fn relayout(parser: &mut vt100::Parser<Replies>, rows: u16, cols: u16) {
         return;
     }
     let bytes = reflow(parser.screen_mut(), rows, cols);
-    let mut fresh = vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Replies::default());
+    let mut fresh =
+        vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Replies::default());
     fresh.process(&bytes);
     fresh.callbacks_mut().0.clear();
     *parser = fresh;
@@ -398,7 +453,11 @@ fn sequence_done(seq: &[u8]) -> bool {
 fn fit(text: &str, wide: bool) -> String {
     let clean: String = text.chars().filter(|&c| c != '\u{200D}').collect();
     let width = clean.width();
-    let ok = if wide { (1..=2).contains(&width) } else { width == 1 || clean.len() == 1 };
+    let ok = if wide {
+        (1..=2).contains(&width)
+    } else {
+        width == 1 || clean.len() == 1
+    };
     if ok {
         return clean;
     }
@@ -468,7 +527,12 @@ impl Term {
             let _ = tx.send(Msg::Exit);
         });
         Ok(Self {
-            parser: vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Replies::default()),
+            parser: vt100::Parser::new_with_callbacks(
+                nz(rows),
+                nz(cols),
+                SCROLLBACK,
+                Replies::default(),
+            ),
             pending: Vec::new(),
             master: pair.master,
             writer,
@@ -482,7 +546,11 @@ impl Term {
     pub fn feed(&mut self, bytes: &[u8]) {
         self.sel = None;
         self.pending.extend_from_slice(bytes);
-        let cut = if self.pending.len() > MAX_PENDING { self.pending.len() } else { complete_len(&self.pending) };
+        let cut = if self.pending.len() > MAX_PENDING {
+            self.pending.len()
+        } else {
+            complete_len(&self.pending)
+        };
         let rest = self.pending.split_off(cut);
         let ready = std::mem::replace(&mut self.pending, rest);
         self.parser.process(&ready);
@@ -589,7 +657,12 @@ impl Term {
         }
         self.last_click = None;
         if let Some((c0, c1)) = word_at(self.parser.screen(), pos.0, pos.1) {
-            self.sel = Some(Selection { anchor: (pos.0, c0), head: (pos.0, c1), held: true, moved: true });
+            self.sel = Some(Selection {
+                anchor: (pos.0, c0),
+                head: (pos.0, c1),
+                held: true,
+                moved: true,
+            });
         }
     }
 
@@ -638,21 +711,43 @@ impl Term {
 fn paint(screen: &vt100::Screen, sel: Option<Selection>, area: Rect, buf: &mut Buffer) {
     for row in 0..area.height {
         for col in 0..area.width {
-            let Some(cell) = screen.cell(row, col) else { continue };
+            let Some(cell) = screen.cell(row, col) else {
+                continue;
+            };
             let blank = cell.is_wide_continuation();
-            let cell = if blank && col > 0 { screen.cell(row, col - 1).unwrap_or(cell) } else { cell };
-            let mut style = Style::default().fg(color(cell.fgcolor())).bg(color(cell.bgcolor()));
+            let cell = if blank && col > 0 {
+                screen.cell(row, col - 1).unwrap_or(cell)
+            } else {
+                cell
+            };
+            let mut style = Style::default()
+                .fg(color(cell.fgcolor()))
+                .bg(color(cell.bgcolor()));
             let mut m = Modifier::empty();
-            if cell.bold() { m |= Modifier::BOLD; }
-            if cell.dim() { m |= Modifier::DIM; }
-            if cell.italic() { m |= Modifier::ITALIC; }
-            if cell.underline() { m |= Modifier::UNDERLINED; }
-            if cell.inverse() { m |= Modifier::REVERSED; }
+            if cell.bold() {
+                m |= Modifier::BOLD;
+            }
+            if cell.dim() {
+                m |= Modifier::DIM;
+            }
+            if cell.italic() {
+                m |= Modifier::ITALIC;
+            }
+            if cell.underline() {
+                m |= Modifier::UNDERLINED;
+            }
+            if cell.inverse() {
+                m |= Modifier::REVERSED;
+            }
             if sel.is_some_and(|s| s.moved && s.contains(row, col)) {
                 m ^= Modifier::REVERSED;
             }
             style = style.add_modifier(m);
-            let text = if blank { " ".to_string() } else { fit(cell.contents(), cell.is_wide()) };
+            let text = if blank {
+                " ".to_string()
+            } else {
+                fit(cell.contents(), cell.is_wide())
+            };
             let out = &mut buf[(area.x + col, area.y + row)];
             out.set_symbol(&text);
             out.set_style(style);
@@ -730,18 +825,34 @@ pub fn encode_key(key: KeyEvent, app_cursor: bool) -> Option<Vec<u8>> {
         KeyCode::PageDown => tilde(6),
         KeyCode::F(n @ 1..=4) => {
             let l = (b'P' + n - 1) as char;
-            if mp > 1 { format!("\x1b[1;{mp}{l}").into_bytes() } else { format!("\x1bO{l}").into_bytes() }
+            if mp > 1 {
+                format!("\x1b[1;{mp}{l}").into_bytes()
+            } else {
+                format!("\x1bO{l}").into_bytes()
+            }
         }
         KeyCode::F(n) => {
             let code = match n {
-                5 => 15, 6 => 17, 7 => 18, 8 => 19, 9 => 20, 10 => 21, 11 => 23, 12 => 24,
+                5 => 15,
+                6 => 17,
+                7 => 18,
+                8 => 19,
+                9 => 20,
+                10 => 21,
+                11 => 23,
+                12 => 24,
                 _ => return None,
             };
             tilde(code)
         }
         _ => return None,
     };
-    if alt && matches!(key.code, KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Enter) {
+    if alt
+        && matches!(
+            key.code,
+            KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Enter
+        )
+    {
         out.insert(0, 0x1b);
     }
     Some(out)
@@ -758,7 +869,12 @@ mod tests {
     }
 
     fn sel(anchor: (u16, u16), head: (u16, u16)) -> Selection {
-        Selection { anchor, head, held: false, moved: true }
+        Selection {
+            anchor,
+            head,
+            held: false,
+            moved: true,
+        }
     }
 
     #[test]
@@ -790,14 +906,18 @@ mod tests {
     }
 
     fn term(rows: u16, cols: u16, text: &str) -> vt100::Parser<Replies> {
-        let mut p = vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Replies::default());
+        let mut p =
+            vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Replies::default());
         p.process(text.as_bytes());
         p
     }
 
     fn visible(p: &vt100::Parser<Replies>) -> Vec<String> {
         let cols = p.screen().size().1.get();
-        p.screen().rows(0, cols).map(|r| r.trim_end().to_string()).collect()
+        p.screen()
+            .rows(0, cols)
+            .map(|r| r.trim_end().to_string())
+            .collect()
     }
 
     #[test]

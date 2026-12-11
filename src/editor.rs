@@ -1,8 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
-use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
+use std::sync::mpsc::Sender;
+use std::time::SystemTime;
 
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -14,9 +14,9 @@ use syntect::highlighting::{
 use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::Msg;
 use crate::image_view::ImageView;
 use crate::theme::Theme;
-use crate::Msg;
 
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_HIGHLIGHT_LINE: usize = 2000;
@@ -43,17 +43,19 @@ impl Assets {
 
 fn assets() -> &'static Assets {
     static CELL: OnceLock<Assets> = OnceLock::new();
-    CELL.get_or_init(|| {
-        Assets {
-            syntaxes: SyntaxSet::load_defaults_newlines(),
-            themes: ThemeSet::load_defaults(),
-            fallback: SynTheme::default(),
-        }
+    CELL.get_or_init(|| Assets {
+        syntaxes: SyntaxSet::load_defaults_newlines(),
+        themes: ThemeSet::load_defaults(),
+        fallback: SynTheme::default(),
     })
 }
 
 fn char_width(ch: char) -> usize {
-    if ch == '\t' { TAB_WIDTH } else { ch.width().unwrap_or(0) }
+    if ch == '\t' {
+        TAB_WIDTH
+    } else {
+        ch.width().unwrap_or(0)
+    }
 }
 
 fn convert(style: syntect::highlighting::Style) -> Style {
@@ -80,7 +82,12 @@ enum Markup {
 }
 
 fn markup_of(path: &Path) -> Markup {
-    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
         Some("html" | "htm" | "vue") => Markup::Html,
         Some("jsx" | "tsx") => Markup::Jsx,
         Some("xml" | "svg") => Markup::Xml,
@@ -114,20 +121,33 @@ fn indent_unit(lines: &[String]) -> usize {
             }
         }
     }
-    if total > 0 && half * 5 >= total { 2 } else { TAB_WIDTH }
+    if total > 0 && half * 5 >= total {
+        2
+    } else {
+        TAB_WIDTH
+    }
 }
 
 fn prev_width(lines: &[String], line: usize) -> usize {
-    (line.saturating_sub(SCAN_LINES)..line).rev().find_map(|j| leading_width(&lines[j])).unwrap_or(0)
+    (line.saturating_sub(SCAN_LINES)..line)
+        .rev()
+        .find_map(|j| leading_width(&lines[j]))
+        .unwrap_or(0)
 }
 
 fn next_width(lines: &[String], line: usize) -> (usize, usize) {
     let end = lines.len().min(line + SCAN_LINES);
-    (line..end).find_map(|j| leading_width(&lines[j]).map(|w| (j, w))).unwrap_or((end, 0))
+    (line..end)
+        .find_map(|j| leading_width(&lines[j]).map(|w| (j, w)))
+        .unwrap_or((end, 0))
 }
 
 fn blank_indent(prev: usize, next: usize, unit: usize) -> usize {
-    if next >= prev { next } else { prev.min(next + unit) }
+    if next >= prev {
+        next
+    } else {
+        prev.min(next + unit)
+    }
 }
 
 fn effective_indents(lines: &[String], from: usize, count: usize, unit: usize) -> Vec<usize> {
@@ -229,7 +249,11 @@ fn scan_bracket(lines: &[String], at: Pos, ch: char) -> Option<Pos> {
     } else {
         for l in (at.0.saturating_sub(SCAN_LINES)..=at.0).rev() {
             let chars: Vec<char> = lines[l].chars().collect();
-            let end = if l == at.0 { at.1.min(chars.len()) } else { chars.len() };
+            let end = if l == at.0 {
+                at.1.min(chars.len())
+            } else {
+                chars.len()
+            };
             for c in (0..end).rev() {
                 if step(chars[c]) {
                     return Some((l, c));
@@ -242,10 +266,13 @@ fn scan_bracket(lines: &[String], at: Pos, ch: char) -> Option<Pos> {
 
 fn match_bracket(lines: &[String], cursor: Pos) -> Option<(Pos, Pos)> {
     let chars: Vec<char> = lines.get(cursor.0)?.chars().collect();
-    [Some(cursor.1), cursor.1.checked_sub(1)].into_iter().flatten().find_map(|col| {
-        let ch = *chars.get(col)?;
-        scan_bracket(lines, (cursor.0, col), ch).map(|other| ((cursor.0, col), other))
-    })
+    [Some(cursor.1), cursor.1.checked_sub(1)]
+        .into_iter()
+        .flatten()
+        .find_map(|col| {
+            let ch = *chars.get(col)?;
+            scan_bracket(lines, (cursor.0, col), ch).map(|other| ((cursor.0, col), other))
+        })
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -264,8 +291,10 @@ struct Tag {
     end: usize,
 }
 
-const VOID_TAGS: [&str; 14] =
-    ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+const VOID_TAGS: [&str; 14] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+];
 
 fn tag_end(text: &[char], from: usize) -> Option<usize> {
     let mut quote: Option<char> = None;
@@ -291,7 +320,9 @@ fn tag_end(text: &[char], from: usize) -> Option<usize> {
 }
 
 fn starts_at(text: &[char], i: usize, s: &str) -> bool {
-    s.chars().enumerate().all(|(k, c)| text.get(i + k).is_some_and(|t| t.to_ascii_lowercase() == c))
+    s.chars()
+        .enumerate()
+        .all(|(k, c)| text.get(i + k).is_some_and(|t| t.to_ascii_lowercase() == c))
 }
 
 fn scan_tags(text: &[char], markup: Markup) -> Vec<Tag> {
@@ -316,22 +347,33 @@ fn scan_tags(text: &[char], markup: Markup) -> Vec<Tag> {
         let close = text.get(i + 1) == Some(&'/');
         let name_at = i + 1 + usize::from(close);
         let named = text.get(name_at).is_some_and(|c| c.is_ascii_alphabetic());
-        let glued =
-            markup == Markup::Jsx && !close && i > 0 && (text[i - 1].is_alphanumeric() || text[i - 1] == '_');
+        let glued = markup == Markup::Jsx
+            && !close
+            && i > 0
+            && (text[i - 1].is_alphanumeric() || text[i - 1] == '_');
         if !named || glued {
             i += 1;
             continue;
         }
         let mut name_end = name_at;
-        while name_end < n && (text[name_end].is_alphanumeric() || matches!(text[name_end], '-' | ':' | '.' | '_')) {
+        while name_end < n
+            && (text[name_end].is_alphanumeric() || matches!(text[name_end], '-' | ':' | '.' | '_'))
+        {
             name_end += 1;
         }
         let Some(end) = tag_end(text, name_end) else {
             i += 1;
             continue;
         };
-        let name = text[name_at..name_end].iter().collect::<String>().to_ascii_lowercase();
-        let self_closing = text[name_end..end].iter().rev().find(|c| !c.is_whitespace()) == Some(&'/');
+        let name = text[name_at..name_end]
+            .iter()
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let self_closing = text[name_end..end]
+            .iter()
+            .rev()
+            .find(|c| !c.is_whitespace())
+            == Some(&'/');
         let kind = if close {
             TagKind::Close
         } else if self_closing || (html && VOID_TAGS.contains(&name.as_str())) {
@@ -339,12 +381,21 @@ fn scan_tags(text: &[char], markup: Markup) -> Vec<Tag> {
         } else {
             TagKind::Open
         };
-        let raw = markup == Markup::Html && kind == TagKind::Open && (name == "script" || name == "style");
+        let raw = markup == Markup::Html
+            && kind == TagKind::Open
+            && (name == "script" || name == "style");
         i = end + 1;
         if raw {
             i = find(i, &format!("</{name}")).unwrap_or(n);
         }
-        tags.push(Tag { kind, name, name_at, name_end, start: name_at - 1 - usize::from(close), end });
+        tags.push(Tag {
+            kind,
+            name,
+            name_at,
+            name_end,
+            start: name_at - 1 - usize::from(close),
+            end,
+        });
     }
     tags
 }
@@ -402,15 +453,19 @@ fn match_tag(lines: &[String], cursor: Pos, markup: Markup) -> Option<TagMatch> 
         let r = starts.partition_point(|&s| s <= i) - 1;
         (lo + r, i - starts[r])
     };
-    let target = tags.iter().position(|t| t.start <= here && here <= t.end).or_else(|| {
-        tags.iter()
-            .enumerate()
-            .filter(|(i, t)| {
-                t.kind == TagKind::Open && partner[*i].is_some_and(|c| t.end < here && here <= tags[c].start)
-            })
-            .map(|(i, _)| i)
-            .next_back()
-    })?;
+    let target = tags
+        .iter()
+        .position(|t| t.start <= here && here <= t.end)
+        .or_else(|| {
+            tags.iter()
+                .enumerate()
+                .filter(|(i, t)| {
+                    t.kind == TagKind::Open
+                        && partner[*i].is_some_and(|c| t.end < here && here <= tags[c].start)
+                })
+                .map(|(i, _)| i)
+                .next_back()
+        })?;
     let (open, close) = match (tags[target].kind, partner[target]) {
         (TagKind::Close, Some(o)) => (o, Some(target)),
         (TagKind::Close, None) => (target, None),
@@ -422,7 +477,12 @@ fn match_tag(lines: &[String], cursor: Pos, markup: Markup) -> Option<TagMatch> 
     };
     let first = pos(tags[open].start).0;
     let last = pos(close.map_or(tags[open].end, |c| tags[c].end)).0;
-    Some(TagMatch { open: name(&tags[open]), close: close.map(|c| name(&tags[c])), first, last })
+    Some(TagMatch {
+        open: name(&tags[open]),
+        close: close.map(|c| name(&tags[c])),
+        first,
+        last,
+    })
 }
 
 #[derive(Clone, Copy, Default)]
@@ -436,16 +496,27 @@ impl Marks {
     fn hot_cols(&self, idx: usize) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
         if let Some((a, b)) = self.bracket {
-            out.extend([a, b].into_iter().filter(|p| p.0 == idx).map(|p| (p.1, p.1 + 1)));
+            out.extend(
+                [a, b]
+                    .into_iter()
+                    .filter(|p| p.0 == idx)
+                    .map(|p| (p.1, p.1 + 1)),
+            );
         }
         if let Some(t) = self.tag {
-            out.extend(std::iter::once(t.open).chain(t.close).filter(|s| s.0 == idx).map(|s| (s.1, s.2)));
+            out.extend(
+                std::iter::once(t.open)
+                    .chain(t.close)
+                    .filter(|s| s.0 == idx)
+                    .map(|s| (s.1, s.2)),
+            );
         }
         out
     }
 
     fn shaded(&self, idx: usize) -> bool {
-        self.tag.is_some_and(|t| t.first < t.last && idx >= t.first && idx <= t.last)
+        self.tag
+            .is_some_and(|t| t.first < t.last && idx >= t.first && idx <= t.last)
     }
 }
 
@@ -471,7 +542,12 @@ impl SyntaxCache {
             .or(by_name)
             .or_else(|| syntaxes.find_syntax_by_first_line(first_line))
             .unwrap_or_else(|| syntaxes.find_syntax_plain_text());
-        Self { syntax, theme, states: Vec::new(), spans: Vec::new() }
+        Self {
+            syntax,
+            theme,
+            states: Vec::new(),
+            spans: Vec::new(),
+        }
     }
 
     fn retheme(&mut self, theme: &'static str) {
@@ -491,7 +567,10 @@ impl SyntaxCache {
         let a = assets();
         let hl = Highlighter::new(a.theme(self.theme));
         if self.states.is_empty() {
-            let fresh = (ParseState::new(self.syntax), HighlightState::new(&hl, ScopeStack::new()));
+            let fresh = (
+                ParseState::new(self.syntax),
+                HighlightState::new(&hl, ScopeStack::new()),
+            );
             self.states.push(fresh);
         }
         let end = (upto + 1).min(lines.len());
@@ -592,7 +671,12 @@ impl Editor {
         let crlf = text.contains("\r\n");
         let mut lines: Vec<String> = text
             .split('\n')
-            .map(|l| l.strip_suffix('\r').filter(|_| crlf).unwrap_or(l).to_string())
+            .map(|l| {
+                l.strip_suffix('\r')
+                    .filter(|_| crlf)
+                    .unwrap_or(l)
+                    .to_string()
+            })
             .collect();
         let final_newline = text.ends_with('\n') || text.is_empty();
         if lines.len() > 1 && lines.last().is_some_and(String::is_empty) {
@@ -625,7 +709,12 @@ impl Editor {
             crlf,
             final_newline,
             stamp: Self::stamp_of(path),
-            view: Box::new(View { revision: 0, unit, markup: markup_of(path), marks: None }),
+            view: Box::new(View {
+                revision: 0,
+                unit,
+                markup: markup_of(path),
+                marks: None,
+            }),
         })
     }
 
@@ -662,7 +751,9 @@ impl Editor {
         }
         let eol = if self.crlf { "\r\n" } else { "\n" };
         let mut text = self.lines.join(eol);
-        let typed_nothing = self.lines.len() == 1 && self.lines[0].is_empty() && self.stamp.is_some_and(|s| s.1 == 0);
+        let typed_nothing = self.lines.len() == 1
+            && self.lines[0].is_empty()
+            && self.stamp.is_some_and(|s| s.1 == 0);
         if self.final_newline && !typed_nothing {
             text.push_str(eol);
         }
@@ -688,7 +779,10 @@ impl Editor {
 
     fn byte(&self, line: usize, col: usize) -> usize {
         let text = &self.lines[line];
-        text.char_indices().nth(col).map(|(b, _)| b).unwrap_or(text.len())
+        text.char_indices()
+            .nth(col)
+            .map(|(b, _)| b)
+            .unwrap_or(text.len())
     }
 
     fn vcol(&self, line: usize, col: usize) -> usize {
@@ -711,7 +805,8 @@ impl Editor {
 
     fn text_in(&self, from: Pos, to: Pos) -> String {
         if from.0 == to.0 {
-            return self.lines[from.0][self.byte(from.0, from.1)..self.byte(to.0, to.1)].to_string();
+            return self.lines[from.0][self.byte(from.0, from.1)..self.byte(to.0, to.1)]
+                .to_string();
         }
         let mut out = self.lines[from.0][self.byte(from.0, from.1)..].to_string();
         for line in &self.lines[from.0 + 1..to.0] {
@@ -761,7 +856,13 @@ impl Editor {
             })
             .collect();
         let end_col = parts[last].chars().count() + if last == 0 { from.1 } else { 0 };
-        self.apply(from.0, to.0 - from.0 + 1, new, kind, (from.0 + last, end_col));
+        self.apply(
+            from.0,
+            to.0 - from.0 + 1,
+            new,
+            kind,
+            (from.0 + last, end_col),
+        );
     }
 
     fn splice(&mut self, start: usize, count: usize, new: Vec<String>) -> Vec<String> {
@@ -798,7 +899,13 @@ impl Editor {
                 last.after = after;
             }
         } else {
-            self.undo.push(Edit { start, removed, inserted: new, before: cursor, after });
+            self.undo.push(Edit {
+                start,
+                removed,
+                inserted: new,
+                before: cursor,
+                after,
+            });
             if self.undo.len() > MAX_UNDO {
                 self.undo.remove(0);
                 self.clean = self.clean.and_then(|d| d.checked_sub(1));
@@ -825,18 +932,30 @@ impl Editor {
 
     pub fn undo(&mut self) {
         let Some(edit) = self.undo.pop() else { return };
-        self.restore(edit.start, edit.inserted.len(), edit.removed.clone(), edit.before);
+        self.restore(
+            edit.start,
+            edit.inserted.len(),
+            edit.removed.clone(),
+            edit.before,
+        );
         self.redo.push(edit);
     }
 
     pub fn redo(&mut self) {
         let Some(edit) = self.redo.pop() else { return };
-        self.restore(edit.start, edit.removed.len(), edit.inserted.clone(), edit.after);
+        self.restore(
+            edit.start,
+            edit.removed.len(),
+            edit.inserted.clone(),
+            edit.after,
+        );
         self.undo.push(edit);
     }
 
     fn folded(text: &str) -> Vec<char> {
-        text.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect()
+        text.chars()
+            .map(|c| c.to_lowercase().next().unwrap_or(c))
+            .collect()
     }
 
     fn matches_in(hay: &[char], needle: &[char], from: usize) -> Option<usize> {
@@ -947,8 +1066,15 @@ impl Editor {
 
     fn move_home(&mut self, extend: bool) {
         let (l, c) = self.cursor;
-        let indent = self.lines[l].chars().take_while(|ch| ch.is_whitespace()).count();
-        let col = if c == indent || indent == self.line_chars(l) { 0 } else { indent };
+        let indent = self.lines[l]
+            .chars()
+            .take_while(|ch| ch.is_whitespace())
+            .count();
+        let col = if c == indent || indent == self.line_chars(l) {
+            0
+        } else {
+            indent
+        };
         self.move_to((l, col), extend, false);
     }
 
@@ -1017,7 +1143,11 @@ impl Editor {
     }
 
     fn type_text(&mut self, text: &str) {
-        let kind = if self.selection().is_some() { Kind::Other } else { Kind::Typing };
+        let kind = if self.selection().is_some() {
+            Kind::Other
+        } else {
+            Kind::Typing
+        };
         let (a, b) = self.selection().unwrap_or((self.cursor, self.cursor));
         self.replace_range(a, b, text, kind);
     }
@@ -1039,7 +1169,11 @@ impl Editor {
         }
         let from = self.step_left();
         if from != self.cursor {
-            let kind = if from.0 == self.cursor.0 { Kind::Typing } else { Kind::Other };
+            let kind = if from.0 == self.cursor.0 {
+                Kind::Typing
+            } else {
+                Kind::Other
+            };
             self.replace_range(from, self.cursor, "", kind);
         }
     }
@@ -1050,7 +1184,11 @@ impl Editor {
         }
         let to = self.step_right();
         if to != self.cursor {
-            let kind = if to.0 == self.cursor.0 { Kind::Typing } else { Kind::Other };
+            let kind = if to.0 == self.cursor.0 {
+                Kind::Typing
+            } else {
+                Kind::Other
+            };
             self.replace_range(self.cursor, to, "", kind);
         }
     }
@@ -1059,8 +1197,16 @@ impl Editor {
         if let Some((a, b)) = self.selection() {
             return self.replace_range(a, b, "", Kind::Other);
         }
-        let other = if backwards { self.word_left() } else { self.word_right() };
-        let (a, b) = if backwards { (other, self.cursor) } else { (self.cursor, other) };
+        let other = if backwards {
+            self.word_left()
+        } else {
+            self.word_right()
+        };
+        let (a, b) = if backwards {
+            (other, self.cursor)
+        } else {
+            (self.cursor, other)
+        };
         if a != b {
             self.replace_range(a, b, "", Kind::Other);
         }
@@ -1093,7 +1239,11 @@ impl Editor {
         self.apply(first, last - first + 1, new, Kind::Other, cursor);
         if let Some((a, b)) = sel {
             let (new_a, new_b) = (adjust(a), adjust(b));
-            let (anchor_pos, cursor_pos) = if cursor_at_end { (new_a, new_b) } else { (new_b, new_a) };
+            let (anchor_pos, cursor_pos) = if cursor_at_end {
+                (new_a, new_b)
+            } else {
+                (new_b, new_a)
+            };
             self.anchor = Some(anchor_pos);
             self.cursor = cursor_pos;
             self.want = cursor_pos.1;
@@ -1131,7 +1281,11 @@ impl Editor {
             .iter()
             .map(|l| {
                 let spaces = l.chars().take(TAB_WIDTH).take_while(|c| *c == ' ').count();
-                let cut = if spaces == 0 && l.starts_with('\t') { 1 } else { spaces };
+                let cut = if spaces == 0 && l.starts_with('\t') {
+                    1
+                } else {
+                    spaces
+                };
                 shifts.push(-(cut as isize));
                 l[cut..].to_string()
             })
@@ -1140,7 +1294,8 @@ impl Editor {
     }
 
     pub fn key(&mut self, k: KeyEvent) {
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL) && !k.modifiers.contains(KeyModifiers::ALT);
+        let ctrl =
+            k.modifiers.contains(KeyModifiers::CONTROL) && !k.modifiers.contains(KeyModifiers::ALT);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         match k.code {
             KeyCode::Char(c) if ctrl => self.ctrl_char(c, shift),
@@ -1181,7 +1336,8 @@ impl Editor {
 
     fn pos_at(&self, col: u16, row: u16) -> Pos {
         let last = self.lines.len() as isize - 1;
-        let line = (self.top as isize + row as isize - self.area.y as isize).clamp(0, last) as usize;
+        let line =
+            (self.top as isize + row as isize - self.area.y as isize).clamp(0, last) as usize;
         let origin = self.area.x as isize + self.gutter as isize;
         let vx = (self.left as isize + col as isize - origin).max(0) as usize;
         let mut acc = 0;
@@ -1269,16 +1425,31 @@ impl Editor {
     fn locate_cursor(&mut self, area: Rect, text_w: usize) {
         let (l, c) = self.cursor;
         let v = self.vcol(l, c);
-        if l < self.top || l >= self.top + area.height as usize || v < self.left || v >= self.left + text_w {
+        if l < self.top
+            || l >= self.top + area.height as usize
+            || v < self.left
+            || v >= self.left + text_w
+        {
             return;
         }
         let x = area.x as usize + self.gutter + v - self.left;
         self.screen_cursor = Some((x as u16, area.y + (l - self.top) as u16));
     }
 
-    fn draw_gutter(&self, buf: &mut Buffer, area: Rect, y: u16, idx: usize, digits: usize, theme: &Theme) {
+    fn draw_gutter(
+        &self,
+        buf: &mut Buffer,
+        area: Rect,
+        y: u16,
+        idx: usize,
+        digits: usize,
+        theme: &Theme,
+    ) {
         let style = if idx == self.cursor.0 {
-            Style::default().fg(theme.line_number_active).bg(theme.current_line).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme.line_number_active)
+                .bg(theme.current_line)
+                .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme.guide)
         };
@@ -1300,9 +1471,20 @@ impl Editor {
         marks
     }
 
-    fn draw_guides(&self, buf: &mut Buffer, rect: Rect, idx: usize, indent: usize, marks: &Marks, theme: &Theme) {
+    fn draw_guides(
+        &self,
+        buf: &mut Buffer,
+        rect: Rect,
+        idx: usize,
+        indent: usize,
+        marks: &Marks,
+        theme: &Theme,
+    ) {
         let text_w = rect.width as usize;
-        let active = marks.guide.filter(|g| idx >= g.1 && idx <= g.2).map(|g| g.0);
+        let active = marks
+            .guide
+            .filter(|g| idx >= g.1 && idx <= g.2)
+            .map(|g| g.0);
         for col in guide_columns(indent, self.view.unit) {
             if col < self.left || col - self.left >= text_w {
                 continue;
@@ -1311,7 +1493,11 @@ impl Editor {
             if cell.symbol() != " " {
                 continue;
             }
-            let fg = if active == Some(col) { theme.indent_guide_active } else { theme.indent_guide };
+            let fg = if active == Some(col) {
+                theme.indent_guide_active
+            } else {
+                theme.indent_guide
+            };
             cell.set_symbol("│").set_fg(fg);
         }
     }
@@ -1369,8 +1555,13 @@ impl Editor {
             self.put_char(buf, rect, x, w, ch, style);
             x += w;
         }
-        if selected.is_some_and(|(_, e)| e == usize::MAX) && x >= self.left && x - self.left < text_w {
-            buf[(rect.x + (x - self.left) as u16, rect.y)].set_symbol(" ").set_style(base.bg(theme.selection));
+        if selected.is_some_and(|(_, e)| e == usize::MAX)
+            && x >= self.left
+            && x - self.left < text_w
+        {
+            buf[(rect.x + (x - self.left) as u16, rect.y)]
+                .set_symbol(" ")
+                .set_style(base.bg(theme.selection));
         }
     }
 
@@ -1380,13 +1571,17 @@ impl Editor {
         if ch == '\t' || !fits {
             for k in x..x + w {
                 if k >= self.left && k < self.left + text_w {
-                    buf[(rect.x + (k - self.left) as u16, rect.y)].set_symbol(" ").set_style(style);
+                    buf[(rect.x + (k - self.left) as u16, rect.y)]
+                        .set_symbol(" ")
+                        .set_style(style);
                 }
             }
             return;
         }
         let sx = rect.x + (x - self.left) as u16;
-        buf[(sx, rect.y)].set_symbol(ch.encode_utf8(&mut [0; 4])).set_style(style);
+        buf[(sx, rect.y)]
+            .set_symbol(ch.encode_utf8(&mut [0; 4]))
+            .set_style(style);
         for k in 1..w as u16 {
             buf[(sx + k, rect.y)].set_symbol(" ").set_style(style);
         }
@@ -1451,7 +1646,14 @@ pub struct Editors {
 
 impl Editors {
     pub fn new(syntect: &'static str) -> Self {
-        Self { items: Vec::new(), active: 0, close_armed: false, dragging: false, syntect, hits: Vec::new() }
+        Self {
+            items: Vec::new(),
+            active: 0,
+            close_armed: false,
+            dragging: false,
+            syntect,
+            hits: Vec::new(),
+        }
     }
 
     pub fn preload(tx: Sender<Msg>) {
@@ -1531,14 +1733,20 @@ impl Editors {
     }
 
     pub fn save_active(&mut self) -> Result<String, String> {
-        let tab = self.items.get_mut(self.active).ok_or("No hay archivo abierto")?;
+        let tab = self
+            .items
+            .get_mut(self.active)
+            .ok_or("No hay archivo abierto")?;
         let editor = tab.text_mut().ok_or("las imágenes son de solo lectura")?;
         editor.save()?;
         Ok(editor.name().to_string())
     }
 
     pub fn tab_at(&self, x: u16) -> Option<usize> {
-        self.hits.iter().find(|(_, a, b)| x >= *a && x < *b).map(|(i, _, _)| *i)
+        self.hits
+            .iter()
+            .find(|(_, a, b)| x >= *a && x < *b)
+            .map(|(i, _, _)| *i)
     }
 
     pub fn mouse_down(&mut self, col: u16, row: u16) {
@@ -1589,7 +1797,9 @@ impl Editors {
             .collect();
         let widths: Vec<usize> = labels.iter().map(|l| l.width()).collect();
         let mut start = 0;
-        while start < self.active && widths[start..=self.active].iter().sum::<usize>() > area.width as usize {
+        while start < self.active
+            && widths[start..=self.active].iter().sum::<usize>() > area.width as usize
+        {
             start += 1;
         }
         let mut x = area.x;
@@ -1598,7 +1808,10 @@ impl Editors {
                 break;
             }
             let style = if i == self.active {
-                Style::default().fg(theme.main).bg(theme.tab_active).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(theme.main)
+                    .bg(theme.tab_active)
+                    .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(theme.dim)
             };
@@ -1666,14 +1879,21 @@ mod visual_tests {
         assert_eq!(match_bracket(&lines, (2, 0)), Some(((2, 0), (0, 7))));
         assert_eq!(match_bracket(&lines, (1, 10)), Some(((1, 9), (1, 4))));
         assert_eq!(match_bracket(&lines, (1, 6)), Some(((1, 6), (1, 8))));
-        assert_eq!(match_bracket(&text("((a))"), (0, 0)), Some(((0, 0), (0, 4))));
-        assert_eq!(match_bracket(&text("((a))"), (0, 1)), Some(((0, 1), (0, 3))));
+        assert_eq!(
+            match_bracket(&text("((a))"), (0, 0)),
+            Some(((0, 0), (0, 4)))
+        );
+        assert_eq!(
+            match_bracket(&text("((a))"), (0, 1)),
+            Some(((0, 1), (0, 3)))
+        );
         assert_eq!(match_bracket(&text("abc"), (0, 1)), None);
         assert_eq!(match_bracket(&text("(abc"), (0, 0)), None);
         assert_eq!(match_bracket(&text("[a)"), (0, 0)), None);
     }
 
-    const PAGE: &str = "<div>\n  <p>hola<br>mundo</p>\n  <!-- <span> -->\n  <img src=\"a>b\">\n  <x/>\n</div>";
+    const PAGE: &str =
+        "<div>\n  <p>hola<br>mundo</p>\n  <!-- <span> -->\n  <img src=\"a>b\">\n  <x/>\n</div>";
 
     #[test]
     fn tags_match_open_and_close_names() {
@@ -1682,8 +1902,14 @@ mod visual_tests {
         assert_eq!(p.open, (1, 3, 4));
         assert_eq!(p.close, Some((1, 20, 21)));
         assert_eq!((p.first, p.last), (1, 1));
-        assert_eq!(match_tag(&lines, (1, 20), Markup::Html).unwrap().open, (1, 3, 4));
-        assert_eq!(match_tag(&lines, (1, 15), Markup::Html).unwrap().open, (1, 3, 4));
+        assert_eq!(
+            match_tag(&lines, (1, 20), Markup::Html).unwrap().open,
+            (1, 3, 4)
+        );
+        assert_eq!(
+            match_tag(&lines, (1, 15), Markup::Html).unwrap().open,
+            (1, 3, 4)
+        );
         let div = match_tag(&lines, (5, 3), Markup::Html).unwrap();
         assert_eq!(div.open, (0, 1, 4));
         assert_eq!(div.close, Some((5, 2, 5)));
@@ -1693,27 +1919,49 @@ mod visual_tests {
     #[test]
     fn tags_skip_comments_and_handle_void_and_self_closing() {
         let lines = text(PAGE);
-        assert_eq!(match_tag(&lines, (2, 7), Markup::Html).unwrap().open, (0, 1, 4));
+        assert_eq!(
+            match_tag(&lines, (2, 7), Markup::Html).unwrap().open,
+            (0, 1, 4)
+        );
         let br = match_tag(&lines, (1, 10), Markup::Html).unwrap();
         assert_eq!((br.open, br.close), ((1, 10, 12), None));
         let img = match_tag(&lines, (3, 4), Markup::Html).unwrap();
         assert_eq!((img.open, img.close), ((3, 3, 6), None));
         let x = match_tag(&lines, (4, 3), Markup::Html).unwrap();
         assert_eq!((x.open, x.close), ((4, 3, 4), None));
-        assert_eq!(match_tag(&lines, (3, 17), Markup::Html).unwrap().open, (0, 1, 4));
+        assert_eq!(
+            match_tag(&lines, (3, 17), Markup::Html).unwrap().open,
+            (0, 1, 4)
+        );
     }
 
     #[test]
     fn tags_nest_and_respect_xml_rules() {
         let lines = text("<a><a></a></a>");
-        assert_eq!(match_tag(&lines, (0, 1), Markup::Html).unwrap().close, Some((0, 12, 13)));
-        assert_eq!(match_tag(&lines, (0, 4), Markup::Html).unwrap().close, Some((0, 8, 9)));
-        assert_eq!(match_tag(&lines, (0, 8), Markup::Html).unwrap().open, (0, 4, 5));
+        assert_eq!(
+            match_tag(&lines, (0, 1), Markup::Html).unwrap().close,
+            Some((0, 12, 13))
+        );
+        assert_eq!(
+            match_tag(&lines, (0, 4), Markup::Html).unwrap().close,
+            Some((0, 8, 9))
+        );
+        assert_eq!(
+            match_tag(&lines, (0, 8), Markup::Html).unwrap().open,
+            (0, 4, 5)
+        );
         let xml = text("<r><br></br></r>");
-        assert_eq!(match_tag(&xml, (0, 4), Markup::Xml).unwrap().close, Some((0, 9, 11)));
+        assert_eq!(
+            match_tag(&xml, (0, 4), Markup::Xml).unwrap().close,
+            Some((0, 9, 11))
+        );
         let script = text("<script>x = '<div>'</script>");
-        assert_eq!(match_tag(&script, (0, 2), Markup::Html).unwrap().close, Some((0, 21, 27)));
-        let tsx = text("const x = useState<string>(0);\nreturn <div onClick={() => go(a > b)}>\n</div>;");
+        assert_eq!(
+            match_tag(&script, (0, 2), Markup::Html).unwrap().close,
+            Some((0, 21, 27))
+        );
+        let tsx =
+            text("const x = useState<string>(0);\nreturn <div onClick={() => go(a > b)}>\n</div>;");
         let div = match_tag(&tsx, (1, 9), Markup::Jsx).unwrap();
         assert_eq!((div.open, div.close), ((1, 8, 11), Some((2, 2, 5))));
         assert_eq!(match_tag(&tsx, (0, 20), Markup::Jsx), None);
@@ -1738,7 +1986,10 @@ mod visual_tests {
     #[test]
     fn blank_lines_inherit_surrounding_indent() {
         let lines = text("fn a() {\n    x;\n\n    y;\n}\n\nfn b() {\n        deep;\n\n}");
-        assert_eq!(effective_indents(&lines, 0, 10, 4), vec![0, 4, 4, 4, 0, 0, 0, 8, 4, 0]);
+        assert_eq!(
+            effective_indents(&lines, 0, 10, 4),
+            vec![0, 4, 4, 4, 0, 0, 0, 8, 4, 0]
+        );
         assert_eq!(effective_indents(&lines, 2, 1, 4), vec![4]);
     }
 
@@ -1753,7 +2004,11 @@ mod visual_tests {
         let mut buf = Buffer::empty(area);
         editor.render(area, &mut buf, true, &theme);
         let g = editor.gutter as u16;
-        let row = |y: u16| (0..area.width).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
+        let row = |y: u16| {
+            (0..area.width)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect::<String>()
+        };
         assert_eq!(&row(2)[..g as usize], "  3  ");
         assert!(row(2)[g as usize..].starts_with("│   │   y(1);"));
         assert_eq!(buf[(g, 2)].fg, theme.indent_guide);

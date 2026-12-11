@@ -53,7 +53,10 @@ impl About {
         KEYS.iter()
             .map(|(key, label)| {
                 Line::from(vec![
-                    Span::styled(format!("{key:>KEY_COLUMN$}"), Style::default().fg(theme.main).add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        format!("{key:>KEY_COLUMN$}"),
+                        Style::default().fg(theme.main).add_modifier(Modifier::BOLD),
+                    ),
                     Span::styled(format!("  {label}"), Style::default().fg(theme.text)),
                 ])
             })
@@ -73,7 +76,12 @@ impl About {
 
     pub fn render(&self, area: Rect, buf: &mut Buffer, theme: &Theme) {
         Clear.render(area, buf);
-        let room = Rect::new(0, 0, MAX_WIDTH.min(area.width).saturating_sub(2), area.height);
+        let room = Rect::new(
+            0,
+            0,
+            MAX_WIDTH.min(area.width).saturating_sub(2),
+            area.height,
+        );
         let head = Self::content(room, theme);
         let keys = Self::key_lines(theme);
         let height = ((head.len() + keys.len()) as u16 + 2).min(area.height);
@@ -89,10 +97,22 @@ impl About {
         let inner = block.inner(rect);
         block.render(rect, buf);
         let head_height = head.len() as u16;
-        Paragraph::new(head).alignment(Alignment::Center).render(inner, buf);
-        let keys_area = Rect::new(inner.x, inner.y + head_height.min(inner.height), inner.width, inner.height.saturating_sub(head_height));
+        Paragraph::new(head)
+            .alignment(Alignment::Center)
+            .render(inner, buf);
+        let keys_area = Rect::new(
+            inner.x,
+            inner.y + head_height.min(inner.height),
+            inner.width,
+            inner.height.saturating_sub(head_height),
+        );
         let pad = keys_area.width.saturating_sub(34) / 2;
-        let padded = Rect::new(keys_area.x + pad, keys_area.y, keys_area.width - pad, keys_area.height);
+        let padded = Rect::new(
+            keys_area.x + pad,
+            keys_area.y,
+            keys_area.width - pad,
+            keys_area.height,
+        );
         Paragraph::new(keys).render(padded, buf);
     }
 }
@@ -106,9 +126,14 @@ impl Welcome {
         lines.push(Line::raw(""));
         lines.push(Line::styled("F2 explorador · Enter abre un archivo", dim));
         lines.push(Line::styled("F6 proyectos · F7 ejecutar · F9 tema", dim));
-        lines.push(Line::styled("Ctrl+B archivos · Ctrl+J terminal · Ctrl+K zen", dim));
+        lines.push(Line::styled(
+            "Ctrl+B archivos · Ctrl+J terminal · Ctrl+K zen",
+            dim,
+        ));
         let height = (lines.len() as u16).min(area.height);
         let top = area.y + (area.height - height) / 2;
-        Paragraph::new(lines).alignment(Alignment::Center).render(Rect::new(area.x, top, area.width, height), buf);
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .render(Rect::new(area.x, top, area.width, height), buf);
     }
 }

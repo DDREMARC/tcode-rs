@@ -146,7 +146,10 @@ const ALL: [Theme; 4] = [ORIGINAL, LIGHT, RETRO, MONO];
 
 impl Theme {
     pub fn by_name(name: &str) -> Theme {
-        ALL.iter().copied().find(|t| t.name == name).unwrap_or(ORIGINAL)
+        ALL.iter()
+            .copied()
+            .find(|t| t.name == name)
+            .unwrap_or(ORIGINAL)
     }
 
     pub fn next(&self) -> Theme {
@@ -160,7 +163,10 @@ impl Theme {
 
     /// Tecla de un botón de la barra: resaltada sobre fondo suave.
     pub fn button_key(&self) -> Style {
-        Style::default().fg(self.main).bg(self.row_idle).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(self.main)
+            .bg(self.row_idle)
+            .add_modifier(Modifier::BOLD)
     }
 
     /// Texto de un botón de la barra.
@@ -174,7 +180,9 @@ impl Theme {
         } else {
             Style::default().fg(self.dim)
         };
-        let block = Block::bordered().border_type(BorderType::Rounded).border_style(self.border(focused));
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(self.border(focused));
         if title.is_empty() {
             block
         } else {
