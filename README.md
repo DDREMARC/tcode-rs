@@ -76,6 +76,17 @@ En el explorador: `n` archivo, `N` carpeta, `R` renombrar, `Supr` borrar, `/` bu
 
 En el editor: `Ctrl+S` guardar, `Ctrl+F` buscar, `Ctrl+W` cerrar pestaña.
 
+## Primeros pasos
+
+1. Escribe `tcode` en una terminal. Se abre el selector de proyectos.
+2. Elige un proyecto reciente con las flechas y pulsa Enter, o usa `/` para buscar por nombre. Con los botones de abajo (Tab para llegar a ellos) puedes abrir una carpeta, clonar un repositorio o ver tus repos de GitHub.
+3. En el explorador (F2) muévete con las flechas y abre un archivo con Enter. Se abre en una pestaña del editor (F3).
+4. Edita y guarda con Ctrl+S. Con Ctrl+F buscas dentro del archivo.
+5. Abre la terminal integrada con F4 y trabaja sin salir del editor. F8 la mueve abajo o a la derecha.
+6. Pulsa F7 para ejecutar el archivo abierto.
+7. Cuando quieras ver solo el código, Ctrl+K activa el modo zen. Ctrl+B y Ctrl+J ocultan el explorador y la terminal por separado.
+8. F9 cambia el tema, F1 abre la ayuda y F6 vuelve a los proyectos.
+
 ## Personalizar
 
 Los archivos están en `~/.config/tcode/` (en Windows, `%APPDATA%\tcode\`).
