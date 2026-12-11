@@ -7,17 +7,20 @@ use ratatui::widgets::{Clear, Paragraph, Widget};
 use crate::splash::Logo;
 use crate::theme::Theme;
 
-const KEYS: [(&str, &str); 12] = [
-    ("F1", "acerca de"),
-    ("F2", "explorador"),
-    ("F3", "editor"),
-    ("F4", "terminal"),
+const KEYS: [(&str, &str); 15] = [
+    ("F1", "ayuda"),
+    ("F2", "ir a archivos"),
+    ("F3", "ir al editor"),
+    ("F4", "ir a la terminal"),
     ("F6", "proyectos"),
     ("F7", "ejecutar archivo"),
     ("F8", "terminal abajo/derecha"),
     ("F9", "cambiar tema"),
-    ("Ctrl+B", "mostrar/ocultar explorador"),
+    ("Ctrl+B", "mostrar/ocultar archivos"),
+    ("Ctrl+J", "mostrar/ocultar terminal"),
+    ("Ctrl+K", "modo zen: solo el editor"),
     ("Ctrl+S", "guardar"),
+    ("Ctrl+F", "buscar en el archivo"),
     ("Ctrl+W", "cerrar pestaña"),
     ("Ctrl+Q", "salir"),
 ];
@@ -103,6 +106,7 @@ impl Welcome {
         lines.push(Line::raw(""));
         lines.push(Line::styled("F2 explorador · Enter abre un archivo", dim));
         lines.push(Line::styled("F6 proyectos · F7 ejecutar · F9 tema", dim));
+        lines.push(Line::styled("Ctrl+B archivos · Ctrl+J terminal · Ctrl+K zen", dim));
         let height = (lines.len() as u16).min(area.height);
         let top = area.y + (area.height - height) / 2;
         Paragraph::new(lines).alignment(Alignment::Center).render(Rect::new(area.x, top, area.width, height), buf);
