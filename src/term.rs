@@ -11,6 +11,8 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
 use crate::shell::Shell;
 use crate::Msg;
 
@@ -94,8 +96,321 @@ fn word_at(screen: &vt100::Screen, row: u16, col: u16) -> Option<(u16, u16)> {
     Some((start, end))
 }
 
+const SCROLLBACK: usize = 5000;
+const MAX_PENDING: usize = 1 << 16;
+
+#[derive(Clone, Copy, PartialEq)]
+struct Pen {
+    fg: vt100::Color,
+    bg: vt100::Color,
+    bold: bool,
+    dim: bool,
+    italic: bool,
+    underline: bool,
+    inverse: bool,
+}
+
+impl Pen {
+    const PLAIN: Pen = Pen {
+        fg: vt100::Color::Default,
+        bg: vt100::Color::Default,
+        bold: false,
+        dim: false,
+        italic: false,
+        underline: false,
+        inverse: false,
+    };
+
+    fn of(cell: &vt100::Cell) -> Self {
+        Self {
+            fg: cell.fgcolor(),
+            bg: cell.bgcolor(),
+            bold: cell.bold(),
+            dim: cell.dim(),
+            italic: cell.italic(),
+            underline: cell.underline(),
+            inverse: cell.inverse(),
+        }
+    }
+
+    fn sgr(&self, out: &mut String) {
+        out.push_str("\x1b[0");
+        for (on, code) in [(self.bold, ";1"), (self.dim, ";2"), (self.italic, ";3"), (self.underline, ";4"), (self.inverse, ";7")] {
+            if on {
+                out.push_str(code);
+            }
+        }
+        for (c, base) in [(self.fg, 38), (self.bg, 48)] {
+            match c {
+                vt100::Color::Default => {}
+                vt100::Color::Idx(i) => out.push_str(&format!(";{base};5;{i}")),
+                vt100::Color::Rgb(r, g, b) => out.push_str(&format!(";{base};2;{r};{g};{b}")),
+            }
+        }
+        out.push('m');
+    }
+
+    fn shows_on_blank(&self) -> bool {
+        self.bg != vt100::Color::Default || self.inverse || self.underline
+    }
+}
+
+#[derive(Clone)]
+struct Glyph {
+    text: String,
+    wide: bool,
+    pen: Pen,
+}
+
+impl Glyph {
+    fn width(&self) -> usize {
+        if self.wide { 2 } else { 1 }
+    }
+
+    fn unwritten(&self) -> bool {
+        self.text.is_empty() && !self.pen.shows_on_blank()
+    }
+
+    fn blank(&self) -> bool {
+        self.text.trim().is_empty() && !self.pen.shows_on_blank()
+    }
+}
+
+struct Snapshot {
+    lines: Vec<Vec<Glyph>>,
+    cursor: (usize, usize),
+    top: (usize, usize),
+    fixed: std::ops::Range<usize>,
+}
+
+fn snapshot(screen: &mut vt100::Screen) -> Snapshot {
+    let (rows, cols) = screen.size();
+    let (rows, cols) = (rows.get(), cols.get());
+    let saved = screen.scrollback();
+    screen.set_scrollback(usize::MAX);
+    let back = screen.scrollback();
+    let (cr, cc) = screen.cursor_position();
+    let cursor_abs = back + usize::from(cr);
+    let total = back + usize::from(rows);
+    let wrapped: Vec<bool> = (0..total)
+        .map(|abs| {
+            let (offset, r) = if abs < back { (back - abs, 0) } else { (0, (abs - back) as u16) };
+            screen.set_scrollback(offset);
+            abs + 1 < total && screen.row_wrapped(r)
+        })
+        .collect();
+    let mut first = cursor_abs;
+    while first > 0 && wrapped[first - 1] {
+        first -= 1;
+    }
+    let mut last = cursor_abs;
+    while wrapped[last] {
+        last += 1;
+    }
+    let mut fixed = 0..0;
+    let mut lines = Vec::new();
+    let mut cur: Vec<Glyph> = Vec::new();
+    let mut cursor = (0, 0);
+    let mut top = (0, 0);
+    for (abs, &joined) in wrapped.iter().enumerate() {
+        let (offset, r) = if abs < back { (back - abs, 0) } else { (0, (abs - back) as u16) };
+        screen.set_scrollback(offset);
+        if abs == back {
+            top = (lines.len(), cur.len());
+        }
+        if abs == first {
+            fixed = lines.len()..lines.len() + last - first + 1;
+        }
+        let start = cur.len();
+        for c in 0..cols {
+            if abs == cursor_abs && c == cc {
+                cursor = (lines.len(), cur.len());
+            }
+            let Some(cell) = screen.cell(r, c) else { continue };
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            cur.push(Glyph { text: cell.contents().to_string(), wide: cell.is_wide(), pen: Pen::of(cell) });
+        }
+        if abs == cursor_abs && cc >= cols {
+            cursor = (lines.len(), cur.len());
+        }
+        if joined && !(first..=last).contains(&abs) {
+            while cur.len() > start && cur.last().is_some_and(Glyph::unwritten) {
+                cur.pop();
+            }
+        } else {
+            while cur.last().is_some_and(Glyph::blank) {
+                cur.pop();
+            }
+            lines.push(std::mem::take(&mut cur));
+        }
+    }
+    screen.set_scrollback(saved);
+    Snapshot { lines, cursor, top, fixed }
+}
+
+fn place(line: &[Glyph], cols: usize) -> Vec<(usize, usize)> {
+    let mut pos = Vec::with_capacity(line.len() + 1);
+    let (mut row, mut col) = (0, 0);
+    for g in line {
+        let w = g.width().min(cols);
+        if col + w > cols {
+            row += 1;
+            col = 0;
+        }
+        pos.push((row, col));
+        col += w;
+    }
+    pos.push((row, col));
+    pos
+}
+
+fn reflow(old: &mut vt100::Screen, rows: u16, cols: u16) -> Vec<u8> {
+    let (old_rows, _) = old.size();
+    let grew = usize::from(rows.saturating_sub(old_rows.get()));
+    let modes = old.input_mode_formatted();
+    let attrs = old.attributes_formatted();
+    let hidden = old.hide_cursor();
+    let mut snap = snapshot(old);
+    let (cl, ci) = snap.cursor;
+    let blank = Glyph { text: String::new(), wide: false, pen: Pen::PLAIN };
+    if snap.lines.len() <= cl {
+        snap.lines.resize(cl + 1, Vec::new());
+    }
+    if snap.lines[cl].len() < ci {
+        snap.lines[cl].resize(ci, blank);
+    }
+    let (rows, cols) = (usize::from(rows.max(1)), usize::from(cols.max(1)));
+    for line in &mut snap.lines[snap.fixed.clone()] {
+        let mut used = 0;
+        let keep = line.iter().take_while(|g| {
+            used += g.width();
+            used <= cols
+        });
+        let keep = keep.count();
+        line.truncate(keep);
+    }
+    let placed: Vec<Vec<(usize, usize)>> = snap.lines.iter().map(|l| place(l, cols)).collect();
+    let mut starts = Vec::with_capacity(placed.len());
+    let mut total = 0;
+    for (line, pos) in snap.lines.iter().zip(&placed) {
+        starts.push(total);
+        total += if line.is_empty() { 1 } else { pos[line.len() - 1].0 + 1 };
+    }
+    let at = |(l, i): (usize, usize)| -> (usize, usize) {
+        let pos = &placed[l];
+        let (r, c) = pos[i.min(pos.len() - 1)];
+        (starts[l] + r, c)
+    };
+    let (cursor_row, cursor_col) = at((cl, ci));
+    let cursor_col = cursor_col.min(cols - 1);
+    let mut top = if snap.top.0 < snap.lines.len() { at(snap.top).0 } else { cursor_row };
+    top = top.saturating_sub(grew).min(cursor_row);
+    if cursor_row >= top + rows {
+        top = cursor_row + 1 - rows;
+    }
+    let limit = top + rows;
+    let mut out = String::from("\x1b[0m");
+    let mut pen = Pen::PLAIN;
+    let mut written = 0;
+    for (l, line) in snap.lines.iter().enumerate() {
+        if starts[l] >= limit {
+            break;
+        }
+        if l > 0 {
+            out.push_str("\r\n");
+        }
+        written = starts[l] + 1;
+        for (g, &(r, _)) in line.iter().zip(&placed[l]) {
+            if starts[l] + r >= limit {
+                break;
+            }
+            written = starts[l] + r + 1;
+            if g.pen != pen {
+                pen = g.pen;
+                pen.sgr(&mut out);
+            }
+            out.push_str(if g.text.is_empty() { " " } else { &g.text });
+        }
+    }
+    out.push_str("\x1b[0m");
+    if top > 0 {
+        for _ in written..limit {
+            out.push('\n');
+        }
+    }
+    out.push_str(&format!("\x1b[{};{}H", cursor_row - top + 1, cursor_col + 1));
+    out.push_str(&modes);
+    if hidden {
+        out.push_str("\x1b[?25l");
+    }
+    out.push_str(&attrs);
+    out.into_bytes()
+}
+
+fn relayout(parser: &mut vt100::Parser<Replies>, rows: u16, cols: u16) {
+    if parser.screen().alternate_screen() {
+        parser.set_size(nz(rows), nz(cols));
+        return;
+    }
+    let bytes = reflow(parser.screen_mut(), rows, cols);
+    let mut fresh = vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Replies::default());
+    fresh.process(&bytes);
+    fresh.callbacks_mut().0.clear();
+    *parser = fresh;
+}
+
+fn complete_len(data: &[u8]) -> usize {
+    let cut = match data.iter().rposition(|&b| b == 0x1b) {
+        Some(esc) if !sequence_done(&data[esc..]) => esc,
+        _ => data.len(),
+    };
+    let head = &data[..cut];
+    let from = head.len().saturating_sub(4);
+    for i in (from..head.len()).rev() {
+        let b = head[i];
+        if b & 0xC0 == 0x80 {
+            continue;
+        }
+        let need = match b {
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF7 => 4,
+            _ => 1,
+        };
+        return if head.len() - i < need { i } else { cut };
+    }
+    cut
+}
+
+fn sequence_done(seq: &[u8]) -> bool {
+    match seq.get(1) {
+        None => false,
+        Some(b'[') => seq[2..].iter().any(|b| (0x40..=0x7E).contains(b)),
+        Some(b']') => seq[2..].contains(&0x07),
+        Some(b'P' | b'_' | b'^' | b'X') => false,
+        Some(0x20..=0x2F) => seq[2..].iter().any(|&b| b >= 0x30),
+        Some(_) => true,
+    }
+}
+
+fn fit(text: &str, wide: bool) -> String {
+    let clean: String = text.chars().filter(|&c| c != '\u{200D}').collect();
+    let width = clean.width();
+    let ok = if wide { (1..=2).contains(&width) } else { width == 1 || clean.len() == 1 };
+    if ok {
+        return clean;
+    }
+    match clean.chars().next() {
+        Some(c) if c.width() == Some(if wide { 2 } else { 1 }) => c.to_string(),
+        _ => " ".to_string(),
+    }
+}
+
 pub struct Term {
     parser: vt100::Parser<Replies>,
+    pending: Vec<u8>,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     size: (u16, u16),
@@ -153,7 +468,8 @@ impl Term {
             let _ = tx.send(Msg::Exit);
         });
         Ok(Self {
-            parser: vt100::Parser::new_with_callbacks(nz(rows), nz(cols), 5000, Replies::default()),
+            parser: vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Replies::default()),
+            pending: Vec::new(),
             master: pair.master,
             writer,
             size: (rows, cols),
@@ -165,7 +481,11 @@ impl Term {
 
     pub fn feed(&mut self, bytes: &[u8]) {
         self.sel = None;
-        self.parser.process(bytes);
+        self.pending.extend_from_slice(bytes);
+        let cut = if self.pending.len() > MAX_PENDING { self.pending.len() } else { complete_len(&self.pending) };
+        let rest = self.pending.split_off(cut);
+        let ready = std::mem::replace(&mut self.pending, rest);
+        self.parser.process(&ready);
         let replies = std::mem::take(&mut self.parser.callbacks_mut().0);
         if !replies.is_empty() {
             self.send(&replies);
@@ -183,7 +503,7 @@ impl Term {
         }
         self.size = (rows, cols);
         self.sel = None;
-        self.parser.set_size(nz(rows), nz(cols));
+        relayout(&mut self.parser, rows, cols);
         let _ = self.master.resize(PtySize {
             rows,
             cols,
@@ -311,29 +631,31 @@ impl Term {
     }
 
     pub fn render(&self, area: Rect, buf: &mut Buffer) {
-        let screen = self.parser.screen();
-        for row in 0..area.height {
-            for col in 0..area.width {
-                let Some(cell) = screen.cell(row, col) else { continue };
-                if cell.is_wide_continuation() {
-                    continue;
-                }
-                let mut style = Style::default().fg(color(cell.fgcolor())).bg(color(cell.bgcolor()));
-                let mut m = Modifier::empty();
-                if cell.bold() { m |= Modifier::BOLD; }
-                if cell.dim() { m |= Modifier::DIM; }
-                if cell.italic() { m |= Modifier::ITALIC; }
-                if cell.underline() { m |= Modifier::UNDERLINED; }
-                if cell.inverse() { m |= Modifier::REVERSED; }
-                if self.sel.is_some_and(|s| s.moved && s.contains(row, col)) {
-                    m ^= Modifier::REVERSED;
-                }
-                style = style.add_modifier(m);
-                let text = cell.contents();
-                let out = &mut buf[(area.x + col, area.y + row)];
-                out.set_symbol(if text.is_empty() { " " } else { text });
-                out.set_style(style);
+        paint(self.parser.screen(), self.sel, area, buf);
+    }
+}
+
+fn paint(screen: &vt100::Screen, sel: Option<Selection>, area: Rect, buf: &mut Buffer) {
+    for row in 0..area.height {
+        for col in 0..area.width {
+            let Some(cell) = screen.cell(row, col) else { continue };
+            let blank = cell.is_wide_continuation();
+            let cell = if blank && col > 0 { screen.cell(row, col - 1).unwrap_or(cell) } else { cell };
+            let mut style = Style::default().fg(color(cell.fgcolor())).bg(color(cell.bgcolor()));
+            let mut m = Modifier::empty();
+            if cell.bold() { m |= Modifier::BOLD; }
+            if cell.dim() { m |= Modifier::DIM; }
+            if cell.italic() { m |= Modifier::ITALIC; }
+            if cell.underline() { m |= Modifier::UNDERLINED; }
+            if cell.inverse() { m |= Modifier::REVERSED; }
+            if sel.is_some_and(|s| s.moved && s.contains(row, col)) {
+                m ^= Modifier::REVERSED;
             }
+            style = style.add_modifier(m);
+            let text = if blank { " ".to_string() } else { fit(cell.contents(), cell.is_wide()) };
+            let out = &mut buf[(area.x + col, area.y + row)];
+            out.set_symbol(&text);
+            out.set_style(style);
         }
     }
 }
@@ -465,5 +787,130 @@ mod tests {
         let p = screen("$ echo hola-mundo-123 x");
         assert_eq!(word_at(p.screen(), 0, 10), Some((7, 20)));
         assert_eq!(word_at(p.screen(), 0, 6), None);
+    }
+
+    fn term(rows: u16, cols: u16, text: &str) -> vt100::Parser<Replies> {
+        let mut p = vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Replies::default());
+        p.process(text.as_bytes());
+        p
+    }
+
+    fn visible(p: &vt100::Parser<Replies>) -> Vec<String> {
+        let cols = p.screen().size().1.get();
+        p.screen().rows(0, cols).map(|r| r.trim_end().to_string()).collect()
+    }
+
+    #[test]
+    fn estrechar_y_ensanchar_no_pierde_texto() {
+        let line = "a".repeat(30) + "Z";
+        let mut p = term(4, 40, &format!("{line}\r\n$ "));
+        relayout(&mut p, 4, 10);
+        assert_eq!(visible(&p), vec!["aaaaaaaaaa", "aaaaaaaaaa", "Z", "$"]);
+        assert_eq!(p.screen().cursor_position(), (3, 2));
+        relayout(&mut p, 4, 40);
+        assert_eq!(visible(&p)[0], line);
+        assert_eq!(visible(&p)[1], "$");
+        assert_eq!(p.screen().cursor_position(), (1, 2));
+    }
+
+    #[test]
+    fn linea_del_cursor_conserva_sus_filas_para_el_shell() {
+        let mut p = term(4, 10, &format!("hola\r\n$ {}", "b".repeat(12)));
+        assert_eq!(p.screen().cursor_position(), (2, 4));
+        relayout(&mut p, 4, 20);
+        assert_eq!(visible(&p), vec!["hola", "$ bbbbbbbb", "bbbb", ""]);
+        assert_eq!(p.screen().cursor_position(), (2, 4));
+        relayout(&mut p, 4, 5);
+        assert_eq!(visible(&p), vec!["hola", "$ bbb", "bbbbb", "bbbb"]);
+        assert_eq!(p.screen().cursor_position(), (3, 4));
+    }
+
+    #[test]
+    fn encoger_filas_mantiene_el_prompt_abajo() {
+        let mut p = term(6, 20, "uno\r\ndos\r\ntres\r\ncuatro\r\n$ ");
+        relayout(&mut p, 3, 20);
+        assert_eq!(visible(&p), vec!["tres", "cuatro", "$"]);
+        assert_eq!(p.screen().cursor_position(), (2, 2));
+        assert_eq!(p.screen().scrollback_len(), 2);
+        p.screen_mut().set_scrollback(2);
+        assert_eq!(visible(&p)[0], "uno");
+    }
+
+    #[test]
+    fn crecer_filas_recupera_el_historial() {
+        let text: Vec<String> = (1..=10).map(|n| n.to_string()).collect();
+        let mut p = term(4, 20, &(text.join("\r\n") + "\r\n$ "));
+        assert_eq!(visible(&p), vec!["8", "9", "10", "$"]);
+        relayout(&mut p, 8, 20);
+        assert_eq!(visible(&p), vec!["4", "5", "6", "7", "8", "9", "10", "$"]);
+        assert_eq!(p.screen().cursor_position(), (7, 2));
+    }
+
+    #[test]
+    fn pantalla_limpia_no_trae_historial() {
+        let mut p = term(4, 20, "viejo\r\nmas\r\n\x1b[H\x1b[2J$ ");
+        relayout(&mut p, 4, 12);
+        assert_eq!(visible(&p)[0], "$");
+        assert_eq!(p.screen().cursor_position(), (0, 2));
+    }
+
+    #[test]
+    fn redimensionar_conserva_colores_y_modos() {
+        let mut p = term(3, 20, "\x1b[?2004h\x1b[1;31mrojo\x1b[0m fin");
+        relayout(&mut p, 3, 8);
+        let cell = p.screen().cell(0, 0).unwrap();
+        assert!(cell.bold());
+        assert_eq!(cell.fgcolor(), vt100::Color::Idx(1));
+        assert!(!p.screen().cell(0, 5).unwrap().bold());
+        assert!(p.screen().bracketed_paste());
+    }
+
+    #[test]
+    fn caracter_ancho_no_se_parte_al_estrechar() {
+        let mut p = term(4, 10, "abcd漢字xy\r\n$ ");
+        relayout(&mut p, 4, 5);
+        assert_eq!(visible(&p), vec!["abcd", "漢字x", "y", "$"]);
+        assert!(p.screen().cell(1, 0).unwrap().is_wide());
+    }
+
+    #[test]
+    fn pantalla_alternativa_solo_cambia_tamano() {
+        let mut p = term(4, 20, "\x1b[?1049hvim");
+        relayout(&mut p, 2, 10);
+        assert!(p.screen().alternate_screen());
+        assert_eq!(p.screen().size(), (nz(2), nz(10)));
+    }
+
+    #[test]
+    fn secuencias_cortadas_esperan_al_siguiente_trozo() {
+        assert_eq!(complete_len(b"hola\x1b[3"), 4);
+        assert_eq!(complete_len(b"hola\x1b[31m"), 9);
+        assert_eq!(complete_len(b"x\x1b]0;titulo"), 1);
+        assert_eq!(complete_len(b"x\x1b]0;titulo\x07"), 12);
+        assert_eq!(complete_len(b"x\x1b"), 1);
+        assert_eq!(complete_len("ab\u{e9}".as_bytes()), 4);
+        assert_eq!(complete_len(&"ab\u{6f22}".as_bytes()[..4]), 2);
+    }
+
+    #[test]
+    fn ancho_de_simbolo_coincide_con_la_celda() {
+        assert_eq!(fit("a", false), "a");
+        assert_eq!(fit("漢", true), "漢");
+        assert_eq!(fit("\u{e0b0}", false), "\u{e0b0}");
+        assert_eq!(fit("\u{1f468}\u{200d}", true), "\u{1f468}");
+        assert_eq!(fit("1\u{fe0f}\u{20e3}", false).width(), 1);
+        assert_eq!(fit("", false), " ");
+    }
+
+    #[test]
+    fn render_rellena_la_mitad_de_los_anchos() {
+        let p = term(1, 6, "\x1b[44m漢\x1b[0mab");
+        let area = Rect::new(0, 0, 6, 1);
+        let mut buf = Buffer::empty(area);
+        paint(p.screen(), None, area, &mut buf);
+        assert_eq!(buf[(0, 0)].symbol(), "漢");
+        assert_eq!(buf[(1, 0)].symbol(), " ");
+        assert_eq!(buf[(1, 0)].bg, Color::Indexed(4));
+        assert_eq!(buf[(2, 0)].symbol(), "a");
     }
 }
