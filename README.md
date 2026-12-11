@@ -1,6 +1,12 @@
 # T-CODE
 
-Editor de código para la terminal: explorador de archivos, editor con pestañas y resaltado, terminal integrada y gestor de proyectos.
+T-CODE es un editor de código que corre dentro de la terminal. Trae lo que se usa a diario en un solo programa: explorador de archivos, editor con pestañas y resaltado de sintaxis, terminal integrada y un selector de proyectos conectado a GitHub. Es de código abierto, está escrito en Rust y es un solo ejecutable que ocupa unos 60 MB de RAM en reposo. Funciona en Linux, Windows y macOS.
+
+- Proyectos: abre una carpeta, clona un repositorio por URL o elige uno de tus repos de GitHub. Ves la rama y el último commit antes de entrar.
+- Editor: pestañas, deshacer y rehacer, buscar, guías de sangría y resaltado de los pares de llaves y de las etiquetas HTML.
+- Terminal integrada: usa tu shell y se adapta al tamaño de la ventana sin perder lo que ya escribiste.
+- Paneles a tu medida: oculta el explorador o la terminal, o deja solo el código con el modo zen. Se recuerda al volver a abrir.
+- Ejecutar: F7 corre el archivo abierto con los lenguajes que tengas instalados.
 
 ## Instalar con un comando
 
@@ -84,6 +90,16 @@ git tag v0.1.0 && git push origin v0.1.0
 ```
 
 GitHub Actions compila para Windows, Linux y macOS, corre las pruebas y sube los archivos a Releases.
+
+## Apoyar el proyecto
+
+T-CODE es gratis y lo mantiene una sola persona. Si te sirve y quieres ayudar a que siga creciendo, puedes donar:
+
+- PayPal: [paypal.me/ddremarc](https://paypal.me/ddremarc)
+- Bitcoin (red BTC): `bc1qunn2wug338z49y8d6ja97q0t4jgte7xay8sme7`
+- Ethereum (red ERC20): `0xE70E5ff6D1812ed7ec270675d882425C5E42D5E9`
+
+Contribuir con código, errores o ideas también cuenta: mira [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licencia
 
