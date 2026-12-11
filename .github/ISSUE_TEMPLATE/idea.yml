@@ -1,0 +1,22 @@
+name: Proponer una idea
+description: Una función nueva o una mejora
+labels: [idea]
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: Qué problema resuelve
+      description: Cuéntanos qué te cuesta hacer hoy con T-CODE.
+    validations:
+      required: true
+  - type: textarea
+    id: propuesta
+    attributes:
+      label: Cómo te gustaría que funcionara
+    validations:
+      required: true
+  - type: textarea
+    id: referencias
+    attributes:
+      label: Referencias
+      description: Otro editor que lo haga bien, capturas o bocetos.
