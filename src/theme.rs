@@ -27,6 +27,11 @@ pub struct Theme {
     pub tab_active: Color,
     pub row_focus: Color,
     pub row_idle: Color,
+    pub indent_guide: Color,
+    pub indent_guide_active: Color,
+    pub line_number_active: Color,
+    pub match_bg: Color,
+    pub block_shade: Color,
 }
 
 const ORIGINAL: Theme = Theme {
@@ -49,6 +54,11 @@ const ORIGINAL: Theme = Theme {
     tab_active: hex(0x3B2A22),
     row_focus: hex(0x2E3A52),
     row_idle: hex(0x262A36),
+    indent_guide: hex(0x33364A),
+    indent_guide_active: hex(0x6C7290),
+    line_number_active: hex(0xF5F5FA),
+    match_bg: hex(0x3E5578),
+    block_shade: hex(0x1F2130),
 };
 
 const LIGHT: Theme = Theme {
@@ -71,6 +81,11 @@ const LIGHT: Theme = Theme {
     tab_active: hex(0xFADDC8),
     row_focus: hex(0xD3E4F8),
     row_idle: hex(0xE6EAEF),
+    indent_guide: hex(0xD5DBE1),
+    indent_guide_active: hex(0x8C959F),
+    line_number_active: hex(0x1F2328),
+    match_bg: hex(0xFFDF9E),
+    block_shade: hex(0xF4F6F9),
 };
 
 const RETRO: Theme = Theme {
@@ -93,6 +108,11 @@ const RETRO: Theme = Theme {
     tab_active: hex(0x3A4030),
     row_focus: hex(0x33402F),
     row_idle: hex(0x2A2E26),
+    indent_guide: hex(0x353A2E),
+    indent_guide_active: hex(0x6E7A58),
+    line_number_active: hex(0xE8E8D0),
+    match_bg: hex(0x4C5E38),
+    block_shade: hex(0x1F221B),
 };
 
 const MONO: Theme = Theme {
@@ -115,6 +135,11 @@ const MONO: Theme = Theme {
     tab_active: hex(0x3A3A44),
     row_focus: hex(0x3A3A44),
     row_idle: hex(0x2C2C32),
+    indent_guide: hex(0x35353C),
+    indent_guide_active: hex(0x70707C),
+    line_number_active: hex(0xFAFAFC),
+    match_bg: hex(0x52525E),
+    block_shade: hex(0x222226),
 };
 
 const ALL: [Theme; 4] = [ORIGINAL, LIGHT, RETRO, MONO];
