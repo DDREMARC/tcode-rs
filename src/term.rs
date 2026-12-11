@@ -473,6 +473,7 @@ pub struct Term {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     size: (u16, u16),
+    #[cfg(unix)]
     pid: Option<u32>,
     sel: Option<Selection>,
     last_click: Option<(Instant, (u16, u16))>,
@@ -507,6 +508,7 @@ impl Term {
         cmd.env("COLORTERM", "truecolor");
         cmd.cwd(cwd);
         let mut child = pair.slave.spawn_command(cmd)?;
+        #[cfg(unix)]
         let pid = child.process_id();
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader()?;
@@ -537,6 +539,7 @@ impl Term {
             master: pair.master,
             writer,
             size: (rows, cols),
+            #[cfg(unix)]
             pid,
             sel: None,
             last_click: None,
