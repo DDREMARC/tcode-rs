@@ -41,7 +41,7 @@ Para abrir una carpeta directo, arrástrala sobre el archivo. Ejecutar (F7) usa 
 Necesitas [Rust](https://rustup.rs) actualizado y Git.
 
 - **Linux:** además, un compilador de C (`gcc`).
-- **Windows:** además, las *Build Tools* de Visual Studio (el instalador de Rust las ofrece). Todavía sin probar.
+- **Windows:** además, las *Build Tools* de Visual Studio (el instalador de Rust las ofrece). `Todavía sin probar`.
 - **macOS:** además, `xcode-select --install`. Todavía sin probar.
 
 ```bash
