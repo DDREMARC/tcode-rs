@@ -918,7 +918,6 @@ impl App {
         }
     }
 
-    // Copia la selección de la terminal; false si no hay.
     fn copy_term(&mut self) -> bool {
         let Some(text) = self.term.selection_text() else {
             return false;
@@ -1059,7 +1058,6 @@ impl App {
             .map(|b| b.key)
     }
 
-    /// Pulsa un botón: cierra la ayuda si hace falta y simula la tecla.
     fn press(&mut self, key: KeyEvent) -> Flow {
         if self.about.visible() && key.code != KeyCode::F(1) {
             self.about.hide();
@@ -1108,7 +1106,6 @@ impl App {
         }
     }
 
-    // Al soltar el botón se copia lo seleccionado.
     fn end_term_selection(&mut self) {
         if let Some(text) = self.term.select_end() {
             self.copy_text(&text);

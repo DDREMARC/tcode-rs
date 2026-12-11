@@ -174,7 +174,6 @@ impl<'a> Runner<'a> {
             "tcode-java-{:08x}",
             fnv1a(src.to_string_lossy().as_bytes())
         ));
-        // La carpeta de salida y la lista de fuentes se preparan aquí, sin depender del shell.
         let list = out_dir.join("fuentes.txt");
         let _ = fs::remove_dir_all(&out_dir);
         if fs::create_dir_all(&out_dir).is_ok() {
@@ -214,7 +213,6 @@ impl<'a> Runner<'a> {
     }
 }
 
-/// Lista de .java para `javac @archivo`: rutas absolutas con `/` y entre comillas.
 fn java_argfile(src: &Path) -> String {
     let mut files = Vec::new();
     collect_java(src, &mut files, 0);

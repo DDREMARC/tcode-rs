@@ -1,5 +1,3 @@
-// Órdenes para la terminal interna: sh/bash en Linux y Mac, PowerShell en Windows.
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shell {
     Posix,
@@ -37,7 +35,6 @@ impl Shell {
                 if safe {
                     return text.to_string();
                 }
-                // En PowerShell las comillas tipográficas también cierran la cadena: se duplican.
                 let mut out = String::from("'");
                 for c in text.chars() {
                     if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
@@ -68,7 +65,6 @@ impl Shell {
         }
     }
 
-    /// Ejecuta un programa dado por su ruta.
     pub fn exe(self, path: &str) -> String {
         match self {
             Shell::Posix => self.quote(path),
@@ -76,7 +72,6 @@ impl Shell {
         }
     }
 
-    /// Abre un archivo con el programa del sistema (navegador, visor de imágenes…).
     pub fn open(self, file: &str) -> String {
         match self {
             Shell::PowerShell => format!("Invoke-Item {}", self.quote(file)),
@@ -100,11 +95,9 @@ impl Shell {
         }
     }
 
-    /// Une pasos: cada uno corre solo si el anterior terminó bien.
     pub fn chain(self, steps: &[String]) -> String {
         match self {
             Shell::Posix => steps.join(" && "),
-            // PowerShell 5.1 no tiene `&&`: se anida con `if ($?)`.
             Shell::PowerShell => {
                 let mut out = String::new();
                 for step in steps.iter().rev() {
@@ -119,16 +112,14 @@ impl Shell {
         }
     }
 
-    /// Byte que borra la línea a medio escribir antes de mandar una orden.
     pub fn clear_line(self) -> u8 {
         match self {
-            Shell::Posix => 0x15,      // Ctrl+U en readline
-            Shell::PowerShell => 0x1b, // Esc en PSReadLine
+            Shell::Posix => 0x15,
+            Shell::PowerShell => 0x1b,
         }
     }
 }
 
-/// `canonicalize` en Windows da `\\?\C:\...`; se quita el prefijo si la ruta es normal.
 pub fn plain_path(path: std::path::PathBuf) -> std::path::PathBuf {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\") {
@@ -140,7 +131,6 @@ pub fn plain_path(path: std::path::PathBuf) -> std::path::PathBuf {
     path
 }
 
-/// `canonicalize` que deja rutas normales en Windows.
 pub fn canonical(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     path.canonicalize().map(plain_path)
 }

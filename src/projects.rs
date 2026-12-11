@@ -2207,7 +2207,6 @@ mod tests {
     fn round_trip_with_odd_names() {
         let tmp = TempDir::new();
         let store = tmp.store();
-        // Windows no permite comillas dobles, barras invertidas ni tabulaciones en nombres.
         let mut names = vec!["con espacios", "comilla's", "ñandú ✔ 日本"];
         if cfg!(unix) {
             names.extend(["comi\"lla", "back\\slash", "tab\tnombre"]);

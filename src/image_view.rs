@@ -8,15 +8,12 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 
 const MAX_BYTES: u64 = 30 * 1024 * 1024;
-// Lado máximo de la copia que se guarda en memoria.
 const MAX_SIDE: u32 = 1024;
 const MAX_DIM: u32 = 20_000;
 const MAX_ALLOC: u64 = 512 * 1024 * 1024;
-// Por debajo de este alfa el píxel cuenta como transparente.
 const ALPHA_MIN: u8 = 128;
 const EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
 
-// Imagen abierta en una pestaña, dibujada con medios bloques.
 pub struct ImageView {
     path: PathBuf,
     name: String,
@@ -67,7 +64,6 @@ impl ImageView {
         Ok(reader.decode().map_err(|e| bad(&e))?.to_rgba8())
     }
 
-    // Reduce la imagen original para no guardar megapíxeles inútiles.
     fn shrink(img: RgbaImage) -> RgbaImage {
         let (w, h) = img.dimensions();
         if w.max(h) <= MAX_SIDE {
@@ -89,7 +85,6 @@ impl ImageView {
         format!("{}×{} px", self.size.0, self.size.1)
     }
 
-    // Tamaño en píxeles que cabe en `room` conservando la proporción.
     pub fn fit(img: (u32, u32), room: (u32, u32)) -> (u32, u32) {
         if img.0 == 0 || img.1 == 0 || room.0 == 0 || room.1 == 0 {
             return (0, 0);
@@ -100,7 +95,6 @@ impl ImageView {
         (w, h)
     }
 
-    // Versión escalada para el área; se recalcula solo si cambia el tamaño.
     fn scaled(&mut self, area: Rect) -> &RgbaImage {
         let key = (area.width, area.height);
         if self.cache.as_ref().is_none_or(|(k, _)| *k != key) {
@@ -134,13 +128,11 @@ impl ImageView {
         }
     }
 
-    // Color del píxel, o None si es transparente o está fuera.
     fn pixel(img: &RgbaImage, x: u32, y: u32) -> Option<Color> {
         let p = img.get_pixel_checked(x, y)?;
         (p[3] >= ALPHA_MIN).then(|| Color::Rgb(p[0], p[1], p[2]))
     }
 
-    // Una celda = dos píxeles; lo transparente deja el fondo del terminal.
     fn paint(buf: &mut Buffer, pos: (u16, u16), top: Option<Color>, bottom: Option<Color>) {
         let (symbol, fg, bg) = match (top, bottom) {
             (Some(t), Some(b)) => ("▀", t, b),
@@ -181,7 +173,6 @@ mod tests {
     #[test]
     fn renders_centered_with_half_blocks() {
         let path = temp("rojo-azul.png");
-        // Mitad de arriba roja, mitad de abajo azul.
         let img = RgbaImage::from_fn(4, 4, |_, y| {
             if y < 2 {
                 Rgba([255, 0, 0, 255])
@@ -195,7 +186,6 @@ mod tests {
         let area = Rect::new(0, 0, 10, 4);
         let mut buf = Buffer::empty(area);
         view.render(area, &mut buf);
-        // 4x4 cabe en 8x8 px → 8 celdas x 4 filas, centrado en x=1.
         assert_eq!(buf[(0, 0)].symbol(), " ");
         let cell = &buf[(1, 0)];
         assert_eq!(
@@ -214,7 +204,6 @@ mod tests {
     #[test]
     fn transparent_pixels_leave_no_background() {
         let path = temp("alfa.png");
-        // Columna 0: arriba opaco; columna 1: abajo opaco; columna 2: todo transparente.
         let img = RgbaImage::from_fn(3, 2, |x, y| match (x, y) {
             (0, 0) | (1, 1) => Rgba([0, 255, 0, 255]),
             _ => Rgba([9, 9, 9, 0]),

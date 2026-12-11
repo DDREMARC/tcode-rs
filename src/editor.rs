@@ -1588,7 +1588,6 @@ impl Editor {
     }
 }
 
-// Pestaña del editor: texto editable o imagen de solo lectura.
 pub enum Tab {
     Text(Editor),
     Image(ImageView),
@@ -1678,7 +1677,6 @@ impl Editors {
         self.items.iter().any(Tab::modified)
     }
 
-    // Texto de la esquina: línea y columna, o tamaño de la imagen.
     pub fn position(&self) -> Option<String> {
         match self.items.get(self.active)? {
             Tab::Text(e) => Some(format!("Ln {}, Col {}", e.cursor.0 + 1, e.cursor.1 + 1)),
@@ -1690,7 +1688,6 @@ impl Editors {
         self.items.iter().any(|e| e.path().starts_with(path))
     }
 
-    // Solo las pestañas de texto se editan.
     pub fn active_mut(&mut self) -> Option<&mut Editor> {
         self.items.get_mut(self.active).and_then(Tab::text_mut)
     }

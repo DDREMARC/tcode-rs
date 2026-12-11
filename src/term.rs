@@ -43,7 +43,6 @@ impl vt100::Callbacks for Replies {
     }
 }
 
-// Selección en coordenadas de la pantalla visible (fila, columna).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Selection {
     anchor: (u16, u16),
@@ -62,7 +61,6 @@ impl Selection {
         }
     }
 
-    // Inicio y fin (inclusivo) en orden de lectura.
     pub fn range(&self) -> ((u16, u16), (u16, u16)) {
         if self.head < self.anchor {
             (self.head, self.anchor)
@@ -76,7 +74,6 @@ impl Selection {
         (row, col) >= start && (row, col) <= end
     }
 
-    // Texto seleccionado, sin espacios al final de cada línea.
     pub fn text(&self, screen: &vt100::Screen) -> String {
         let ((r0, c0), (r1, c1)) = self.range();
         let raw = screen.contents_between(r0, c0, r1, c1.saturating_add(1));
@@ -87,7 +84,6 @@ impl Selection {
     }
 }
 
-// Columnas [inicio, fin] de la palabra bajo (fila, columna).
 fn word_at(screen: &vt100::Screen, row: u16, col: u16) -> Option<(u16, u16)> {
     let solid = |c: u16| {
         screen.cell(row, c).is_some_and(|cell| {
@@ -492,7 +488,6 @@ impl Term {
             pixel_height: 0,
         })?;
         let mut cmd = if cfg!(windows) {
-            // PowerShell viene en todo Windows; la salida en UTF-8 evita tildes rotas.
             let mut c = CommandBuilder::new("powershell.exe");
             c.args([
                 "-NoLogo",
@@ -639,7 +634,6 @@ impl Term {
         }
     }
 
-    // Posición dentro de la pantalla, limitada al panel.
     fn cell_at(&self, area: Rect, x: u16, y: u16) -> (u16, u16) {
         let (rows, cols) = self.size;
         let row = y.saturating_sub(area.y).min(rows.saturating_sub(1));
@@ -647,7 +641,6 @@ impl Term {
         (row, col)
     }
 
-    // Clic: empieza selección; doble clic marca la palabra.
     pub fn select_start(&mut self, area: Rect, x: u16, y: u16) {
         let pos = self.cell_at(area, x, y);
         let double = self
@@ -681,7 +674,6 @@ impl Term {
         }
     }
 
-    // Suelta el botón: devuelve el texto si hubo selección real.
     pub fn select_end(&mut self) -> Option<String> {
         let sel = self.sel.as_mut()?;
         sel.held = false;
