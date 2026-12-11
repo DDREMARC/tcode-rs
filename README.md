@@ -59,9 +59,14 @@ tcode mi-carpeta      # abrir una carpeta
 | F7 | ejecutar el archivo abierto |
 | F8 | terminal abajo o a la derecha |
 | F9 | cambiar tema |
+| Ctrl+B | mostrar u ocultar archivos |
+| Ctrl+J | mostrar u ocultar la terminal |
+| Ctrl+K | modo zen: solo el editor (otra vez para volver) |
 | Ctrl+Q | salir |
 
-En el explorador: `n` archivo, `N` carpeta, `R` renombrar, `Supr` borrar, `/` buscar.
+La barra de arriba tiene F1, F6, F3 y F4 (resalta el panel activo). La fila de abajo muestra las acciones del panel enfocado y se pueden pulsar con el ratón. F2 y F4 vuelven a mostrar un panel oculto. Lo que ocultas se recuerda al volver a abrir.
+
+En el explorador: `n` archivo, `N` carpeta, `R` renombrar, `Supr` borrar, `/` buscar, `r` recargar.
 
 En el editor: `Ctrl+S` guardar, `Ctrl+F` buscar, `Ctrl+W` cerrar pestaña.
 

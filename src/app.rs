@@ -25,47 +25,53 @@ use crate::term::Term;
 use crate::theme::Theme;
 use crate::Msg;
 
-const HINTS: &[(&str, &str)] = &[
-    ("F1", "ayuda"),
-    ("F2", "archivos"),
-    ("F3", "editor"),
-    ("F4", "terminal"),
-    ("F6", "proyectos"),
-    ("F7", "ejecutar"),
-    ("F8", "terminal"),
-    ("F9", "tema"),
-    ("Ctrl+Q", "salir"),
-];
+const CHIPS: &[(&str, &str)] = &[("F1", "ayuda"), ("F6", "proyectos"), ("F3", "editor"), ("F4", "terminal")];
 
 const EXPLORER_HINTS: &[(&str, &str)] = &[
     ("n", "archivo"),
     ("N", "carpeta"),
-    ("F6", "proyectos"),
     ("R", "renombrar"),
     ("Supr", "borrar"),
     ("/", "buscar"),
     ("r", "recargar"),
-    ("F3", "editor"),
-    ("F4", "terminal"),
-    ("Ctrl+Q", "salir"),
+    ("Ctrl+B", "ocultar"),
+    ("Ctrl+J", "terminal"),
+    ("Ctrl+K", "zen"),
+    ("F7", "ejecutar"),
+    ("F9", "tema"),
 ];
 
 const EDITOR_HINTS: &[(&str, &str)] = &[
     ("Ctrl+S", "guardar"),
     ("Ctrl+F", "buscar"),
-    ("Ctrl+W", "cerrar"),
     ("F7", "ejecutar"),
-    ("F2", "archivos"),
-    ("F4", "terminal"),
-    ("F6", "proyectos"),
-    ("Ctrl+Q", "salir"),
+    ("Ctrl+B", "archivos"),
+    ("Ctrl+J", "terminal"),
+    ("Ctrl+K", "zen"),
+    ("Ctrl+W", "cerrar"),
+    ("F9", "tema"),
 ];
 
-const PROJECT_HINTS: &[(&str, &str)] = &[("F6", "volver"), ("Ctrl+Q", "salir")];
+const EMPTY_EDITOR_HINTS: &[(&str, &str)] = &[
+    ("F2", "archivos"),
+    ("Ctrl+J", "terminal"),
+    ("Ctrl+K", "zen"),
+    ("F9", "tema"),
+];
+
+const TERM_HINTS: &[(&str, &str)] = &[
+    ("F7", "ejecutar"),
+    ("F8", "mover"),
+    ("Ctrl+J", "ocultar"),
+    ("Ctrl+B", "archivos"),
+    ("Ctrl+K", "zen"),
+    ("F9", "tema"),
+];
+
+const PROJECT_HINTS: &[(&str, &str)] = &[("F6", "volver")];
 
 const QUIT: &str = "Ctrl+Q";
 
-/// Botón de la barra: zona pulsable y tecla que simula.
 struct Button {
     area: Rect,
     key: KeyEvent,
@@ -76,17 +82,22 @@ impl Button {
         (key.chars().count() + label.chars().count() + 3) as u16
     }
 
-    fn render(f: &mut Frame, area: Rect, key: &str, label: &str, theme: &Theme) -> Self {
+    fn render(f: &mut Frame, area: Rect, key: &str, label: &str, theme: &Theme, active: bool) -> Self {
+        let (key_style, label_style) = if active {
+            let style = Style::default().fg(theme.on_main).bg(theme.main);
+            (style.add_modifier(Modifier::BOLD), style)
+        } else {
+            (theme.button_key(), theme.button_label())
+        };
         let line = Line::from(vec![
-            Span::styled(format!(" {key}"), theme.button_key()),
-            Span::styled(format!(" {label} "), theme.button_label()),
+            Span::styled(format!(" {key}"), key_style),
+            Span::styled(format!(" {label} "), label_style),
         ]);
         f.render_widget(line, area);
         Self { area, key: key_event(key) }
     }
 }
 
-/// Convierte el nombre de un atajo ("F6", "Ctrl+Q", "Supr", "n") en su evento.
 fn key_event(name: &str) -> KeyEvent {
     if let Some(c) = name.strip_prefix("Ctrl+").and_then(|c| c.chars().next()) {
         return KeyEvent::new(KeyCode::Char(c.to_ascii_lowercase()), KeyModifiers::CONTROL);
@@ -168,7 +179,8 @@ impl App {
         let areas = panes.layout(Rect::new(0, 0, size.width, size.height));
         Editors::preload(tx.clone());
         let splash = Splash::start(tx.clone());
-        let term = Term::spawn(areas.term_inner.height, areas.term_inner.width, &root, tx.clone())?;
+        let shell = if areas.term_inner.is_empty() { areas.body } else { areas.term_inner };
+        let term = Term::spawn(shell.height.max(1), shell.width.max(1), &root, tx.clone())?;
         std::thread::spawn(move || {
             while let Ok(ev) = event::read() {
                 if tx.send(Msg::Input(ev)).is_err() {
@@ -185,7 +197,7 @@ impl App {
             open_armed: None,
             clipboard: Clipboard::new(),
             quit_armed: false,
-            focus: Focus::Explorer,
+            focus: if panes.explorer_shown() { Focus::Explorer } else { Focus::Editor },
             status: String::new(),
             panes,
             theme,
@@ -244,8 +256,23 @@ impl App {
         }
         match self.focus {
             Focus::Explorer => EXPLORER_HINTS,
-            Focus::Editor if !self.editors.is_empty() => EDITOR_HINTS,
-            _ => HINTS,
+            Focus::Editor if self.editors.is_empty() => EMPTY_EDITOR_HINTS,
+            Focus::Editor => EDITOR_HINTS,
+            Focus::Terminal => TERM_HINTS,
+        }
+    }
+
+    fn active_chip(&self) -> Option<&'static str> {
+        if self.about.visible() {
+            return Some("F1");
+        }
+        if self.projects.visible() {
+            return Some("F6");
+        }
+        match self.focus {
+            Focus::Editor => Some("F3"),
+            Focus::Terminal => Some("F4"),
+            Focus::Explorer => None,
         }
     }
 
@@ -254,13 +281,16 @@ impl App {
         let pill = Style::default().fg(theme.on_main).bg(theme.main).add_modifier(Modifier::BOLD);
         let mut spans = vec![Span::styled(" TCode ", pill)];
         if let Some(name) = self.project.as_ref().and_then(|p| p.file_name()) {
+            spans.push(Span::styled(" · ", Style::default().fg(theme.dim)));
             let style = Style::default().fg(theme.main).add_modifier(Modifier::BOLD);
-            spans.push(Span::styled(format!(" {} ", name.to_string_lossy()), style));
+            spans.push(Span::styled(format!("{} ", name.to_string_lossy()), style));
+        }
+        if self.panes.zen() {
+            spans.push(Span::styled(" zen ", Style::default().fg(theme.dim)));
         }
         Line::from(spans)
     }
 
-    /// Barra superior: F1 primero, Ctrl+Q fijo a la derecha y el resto según quepa.
     fn draw_bar(&mut self, f: &mut Frame, bar: Rect) {
         let head = self.bar_head();
         let mut x = bar.x + head.width() as u16 + 1;
@@ -268,30 +298,44 @@ impl App {
         self.buttons.clear();
         let quit = Button::width(QUIT, "salir");
         let end = bar.right().saturating_sub(quit + 1);
-        let help = [("F1", "ayuda")];
-        let rest = self.hints().iter().filter(|h| h.0 != "F1" && h.0 != QUIT);
-        for (key, label) in help.iter().chain(rest) {
+        let active = self.active_chip();
+        for (key, label) in CHIPS {
             let width = Button::width(key, label);
             if x + width > end {
                 break;
             }
-            self.buttons.push(Button::render(f, Rect::new(x, bar.y, width, 1), key, label, &self.theme));
+            let area = Rect::new(x, bar.y, width, 1);
+            self.buttons.push(Button::render(f, area, key, label, &self.theme, active == Some(*key)));
             x += width + 1;
         }
         if bar.width >= quit {
             let area = Rect::new(bar.right() - quit, bar.y, quit, 1);
-            self.buttons.push(Button::render(f, area, QUIT, "salir", &self.theme));
+            self.buttons.push(Button::render(f, area, QUIT, "salir", &self.theme, false));
         }
     }
 
-    /// Fila inferior: prompt del modal o mensaje de estado.
-    fn draw_status(&self, f: &mut Frame, area: Rect) {
+    fn draw_status(&mut self, f: &mut Frame, area: Rect) {
         let theme = &self.theme;
-        let span = match self.prompt_text() {
-            Some(text) => Span::styled(format!(" {text}"), Style::default().fg(theme.main).add_modifier(Modifier::BOLD)),
-            None => Span::styled(format!(" {}", self.status), Style::default().fg(theme.warn)),
-        };
-        f.render_widget(Line::from(span), area);
+        if let Some(text) = self.prompt_text() {
+            let span = Span::styled(format!(" {text}"), Style::default().fg(theme.main).add_modifier(Modifier::BOLD));
+            f.render_widget(Line::from(span), area);
+            return;
+        }
+        let mut x = area.x + 1;
+        if !self.status.is_empty() {
+            let line = Line::from(Span::styled(format!(" {}", self.status), Style::default().fg(theme.warn)));
+            x = area.x.saturating_add(u16::try_from(line.width()).unwrap_or(u16::MAX)).saturating_add(2);
+            f.render_widget(line, area);
+        }
+        for (key, label) in self.hints() {
+            let width = Button::width(key, label);
+            if x.saturating_add(width) > area.right() {
+                break;
+            }
+            let rect = Rect::new(x, area.y, width, 1);
+            self.buttons.push(Button::render(f, rect, key, label, &self.theme, false));
+            x += width + 1;
+        }
     }
 
     fn draw_projects(&mut self, f: &mut Frame, body: Rect) {
@@ -341,6 +385,9 @@ impl App {
     }
 
     fn draw_terminal(&mut self, f: &mut Frame, a: &Areas) {
+        if a.term.is_empty() {
+            return;
+        }
         let focused = self.focus == Focus::Terminal;
         f.render_widget(self.theme.frame(" Terminal ", focused), a.term);
         self.term.render(a.term_inner, f.buffer_mut());
@@ -394,22 +441,65 @@ impl App {
     }
 
     fn set_focus(&mut self, focus: Focus) {
-        if focus == Focus::Explorer {
-            self.panes.show_explorer();
-            if self.focus != Focus::Explorer {
-                self.explorer.refresh();
+        match focus {
+            Focus::Explorer if !self.panes.explorer_shown() => {
+                self.panes.show_explorer();
+                self.save_prefs();
             }
+            Focus::Terminal if !self.panes.term_shown() => {
+                self.panes.show_term();
+                self.save_prefs();
+            }
+            _ => {}
+        }
+        if focus == Focus::Explorer && self.focus != Focus::Explorer {
+            self.explorer.refresh();
         }
         self.focus = focus;
     }
 
     fn toggle_explorer(&mut self) {
-        let shown = self.panes.toggle_explorer();
-        self.set_focus(if shown { Focus::Explorer } else { Focus::Terminal });
+        if self.panes.toggle_explorer() {
+            self.set_focus(Focus::Explorer);
+            self.status = "Archivos visibles · Ctrl+B los oculta".into();
+        } else {
+            if self.focus == Focus::Explorer {
+                self.focus = Focus::Editor;
+            }
+            self.status = "Archivos ocultos · Ctrl+B los muestra".into();
+        }
+        self.save_prefs();
+    }
+
+    fn toggle_terminal(&mut self) {
+        if self.panes.toggle_term() {
+            self.set_focus(Focus::Terminal);
+            self.status = "Terminal visible · Ctrl+J la oculta".into();
+        } else {
+            if self.focus == Focus::Terminal {
+                self.focus = Focus::Editor;
+            }
+            self.status = "Terminal oculta · Ctrl+J la muestra".into();
+        }
+        self.save_prefs();
+    }
+
+    fn toggle_zen(&mut self) {
+        if self.panes.toggle_zen() {
+            self.focus = Focus::Editor;
+            self.status = "Modo zen · Ctrl+K vuelve".into();
+        } else {
+            if !self.panes.explorer_shown() && self.focus == Focus::Explorer {
+                self.focus = Focus::Editor;
+            }
+            self.status = "Modo zen desactivado".into();
+        }
+        self.save_prefs();
     }
 
     fn toggle_side(&mut self) {
         let side = self.panes.toggle_side();
+        self.panes.show_term();
         self.status = format!("Terminal {}", side.label());
         self.save_prefs();
     }
@@ -677,7 +767,7 @@ impl App {
     fn close_tab(&mut self) {
         if let Some(msg) = self.editors.close_active() {
             self.status = msg.into();
-        } else if self.editors.is_empty() {
+        } else if self.editors.is_empty() && self.panes.explorer_shown() {
             self.set_focus(Focus::Explorer);
         }
     }
@@ -705,6 +795,10 @@ impl App {
             return;
         }
         self.term.run(&command);
+        if !self.panes.term_shown() {
+            self.panes.show_term();
+            self.save_prefs();
+        }
     }
 
     fn copy(&mut self, cut: bool) {
@@ -782,6 +876,8 @@ impl App {
             KeyCode::F(8) => self.toggle_side(),
             KeyCode::F(9) => self.cycle_theme(),
             KeyCode::Char('b') if ctrl => self.toggle_explorer(),
+            KeyCode::Char('j') if ctrl => self.toggle_terminal(),
+            KeyCode::Char('k') if ctrl => self.toggle_zen(),
             KeyCode::Char('s') if ctrl && in_editor => self.save(),
             KeyCode::Char('f') if ctrl && in_editor && !self.editors.is_empty() => self.ask(Ask::FindInFile),
             KeyCode::Char('w') if ctrl && in_editor => self.close_tab(),

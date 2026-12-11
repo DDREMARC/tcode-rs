@@ -28,6 +28,12 @@ impl Prefs {
         if let Some(side) = ui.get("terminal").and_then(Json::as_str) {
             sizes.side = Side::parse(side);
         }
+        let flag = |key: &str| match ui.get(key) {
+            Some(Json::Bool(value)) => Some(*value),
+            _ => None,
+        };
+        sizes.show_explorer = flag("show_explorer").unwrap_or(sizes.show_explorer);
+        sizes.show_term = flag("show_terminal").unwrap_or(sizes.show_term);
         prefs
     }
 
@@ -39,6 +45,8 @@ impl Prefs {
             ("split".to_string(), num(self.sizes.split_bottom)),
             ("split_right".to_string(), num(self.sizes.split_right)),
             ("terminal".to_string(), Json::Str(self.sizes.side.name().to_string())),
+            ("show_explorer".to_string(), Json::Bool(self.sizes.show_explorer)),
+            ("show_terminal".to_string(), Json::Bool(self.sizes.show_term)),
         ]
     }
 }
@@ -56,7 +64,14 @@ mod tests {
     fn round_trips_through_json() {
         let prefs = Prefs {
             theme: "retro".into(),
-            sizes: Sizes { explorer: 41, split_bottom: 280, split_right: 620, side: Side::Right },
+            sizes: Sizes {
+                explorer: 41,
+                split_bottom: 280,
+                split_right: 620,
+                side: Side::Right,
+                show_explorer: false,
+                show_term: false,
+            },
         };
         let json = Json::Obj(prefs.fields());
         let reparsed = Json::parse(&json.render());
@@ -65,11 +80,12 @@ mod tests {
 
     #[test]
     fn garbage_values_are_ignored() {
-        let json = Json::parse("{\"theme\": 5, \"explorer_width\": \"x\", \"split\": 99999, \"terminal\": \"???\"}");
+        let json = Json::parse("{\"theme\": 5, \"explorer_width\": \"x\", \"split\": 99999, \"terminal\": \"???\", \"show_terminal\": 1}");
         let prefs = Prefs::from_json(json.as_ref());
         assert_eq!(prefs.theme, "original");
         assert_eq!(prefs.sizes.explorer, Sizes::default().explorer);
         assert_eq!(prefs.sizes.split_bottom, Sizes::default().split_bottom);
         assert_eq!(prefs.sizes.side, Side::Bottom);
+        assert!(prefs.sizes.show_term);
     }
 }

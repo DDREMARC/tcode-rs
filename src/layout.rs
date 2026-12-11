@@ -94,6 +94,8 @@ pub struct Sizes {
     pub split_bottom: u16,
     pub split_right: u16,
     pub side: Side,
+    pub show_explorer: bool,
+    pub show_term: bool,
 }
 
 impl Default for Sizes {
@@ -103,13 +105,15 @@ impl Default for Sizes {
             split_bottom: DEFAULT_SPLIT_BOTTOM,
             split_right: DEFAULT_SPLIT_RIGHT,
             side: Side::Bottom,
+            show_explorer: true,
+            show_term: true,
         }
     }
 }
 
 pub struct Panes {
     sizes: Sizes,
-    show_explorer: bool,
+    zen: Option<(bool, bool)>,
     drag: Option<Drag>,
     areas: Areas,
     split_live: bool,
@@ -117,7 +121,7 @@ pub struct Panes {
 
 impl Panes {
     pub fn new(sizes: Sizes) -> Self {
-        Self { sizes, show_explorer: true, drag: None, areas: Areas::default(), split_live: false }
+        Self { sizes, zen: None, drag: None, areas: Areas::default(), split_live: false }
     }
 
     pub fn sizes(&self) -> Sizes {
@@ -128,13 +132,51 @@ impl Panes {
         self.areas
     }
 
+    pub fn explorer_shown(&self) -> bool {
+        self.sizes.show_explorer
+    }
+
+    pub fn term_shown(&self) -> bool {
+        self.sizes.show_term
+    }
+
+    pub fn zen(&self) -> bool {
+        self.zen.is_some()
+    }
+
     pub fn toggle_explorer(&mut self) -> bool {
-        self.show_explorer = !self.show_explorer;
-        self.show_explorer
+        self.zen = None;
+        self.sizes.show_explorer = !self.sizes.show_explorer;
+        self.sizes.show_explorer
+    }
+
+    pub fn toggle_term(&mut self) -> bool {
+        self.zen = None;
+        self.sizes.show_term = !self.sizes.show_term;
+        self.sizes.show_term
     }
 
     pub fn show_explorer(&mut self) {
-        self.show_explorer = true;
+        self.zen = None;
+        self.sizes.show_explorer = true;
+    }
+
+    pub fn show_term(&mut self) {
+        self.zen = None;
+        self.sizes.show_term = true;
+    }
+
+    pub fn toggle_zen(&mut self) -> bool {
+        let sizes = &mut self.sizes;
+        match self.zen.take() {
+            Some((explorer, term)) => (sizes.show_explorer, sizes.show_term) = (explorer, term),
+            None if !sizes.show_explorer && !sizes.show_term => (sizes.show_explorer, sizes.show_term) = (true, true),
+            None => {
+                self.zen = Some((sizes.show_explorer, sizes.show_term));
+                (sizes.show_explorer, sizes.show_term) = (false, false);
+            }
+        }
+        self.zen.is_some()
     }
 
     pub fn toggle_side(&mut self) -> Side {
@@ -179,9 +221,9 @@ impl Panes {
     pub fn layout(&mut self, full: Rect) -> Areas {
         let [bar, body, status] =
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1), Constraint::Length(1)]).areas(full);
-        let mut areas = Areas { bar, body, status, term: body, ..Default::default() };
+        let mut areas = Areas { bar, body, status, ..Default::default() };
         let mut right = body;
-        if self.show_explorer && body.width >= MIN_EXPLORER + MIN_RIGHT_WIDTH {
+        if self.sizes.show_explorer && body.width >= MIN_EXPLORER + MIN_RIGHT_WIDTH {
             let (low, high) = Self::explorer_limits(body.width);
             let width = self.sizes.explorer.clamp(low, high);
             let [explorer, rest] =
@@ -189,9 +231,14 @@ impl Panes {
             areas.explorer = explorer;
             right = rest;
         }
-        areas.term = right;
         self.split_live = false;
-        self.split_right_side(&mut areas, right);
+        if self.sizes.show_term {
+            areas.term = right;
+            self.split_right_side(&mut areas, right);
+        } else {
+            areas.term = Rect::default();
+            areas.editor = right;
+        }
         self.areas = areas.with_inner();
         self.areas
     }
@@ -450,5 +497,54 @@ mod tests {
         assert_eq!(panes.toggle_side(), Side::Right);
         assert_eq!(panes.sizes().split_right, DEFAULT_SPLIT_RIGHT);
         assert_eq!(panes.toggle_side(), Side::Bottom);
+    }
+
+    #[test]
+    fn hidden_terminal_gives_the_editor_all_the_room() {
+        let mut panes = Panes::new(Sizes { show_term: false, ..Sizes::default() });
+        let areas = panes.layout(full());
+        assert!(areas.term.is_empty() && areas.term_inner.is_empty());
+        assert_eq!(areas.editor.x, areas.explorer.right());
+        assert_eq!(areas.editor.height, areas.body.height);
+        assert_eq!(areas.editor.right(), areas.body.right());
+        assert_eq!(press(&mut panes, 60, areas.body.bottom() - 1), PaneEvent::Ignored);
+    }
+
+    #[test]
+    fn hidden_explorer_lets_editor_and_terminal_span_the_width() {
+        let mut panes = Panes::new(Sizes::default());
+        assert!(!panes.toggle_explorer());
+        let areas = panes.layout(full());
+        assert!(areas.explorer.is_empty() && areas.explorer_inner.is_empty());
+        assert_eq!(areas.editor.x, 0);
+        assert_eq!(areas.term.width, 120);
+        assert!(panes.toggle_explorer());
+        assert!(!panes.layout(full()).explorer.is_empty());
+    }
+
+    #[test]
+    fn zen_leaves_only_the_editor_and_restores_the_panes() {
+        let mut panes = Panes::new(Sizes { show_term: false, ..Sizes::default() });
+        assert!(panes.toggle_zen());
+        let areas = panes.layout(full());
+        assert!(areas.explorer.is_empty() && areas.term.is_empty());
+        assert_eq!(areas.editor, areas.body);
+        assert!(!panes.toggle_zen());
+        assert!(panes.explorer_shown() && !panes.term_shown());
+        let areas = panes.layout(full());
+        assert!(!areas.explorer.is_empty() && areas.term.is_empty());
+    }
+
+    #[test]
+    fn showing_a_pane_leaves_zen() {
+        let mut panes = Panes::new(Sizes::default());
+        panes.toggle_zen();
+        panes.show_term();
+        assert!(!panes.zen());
+        let areas = panes.layout(full());
+        assert!(areas.explorer.is_empty() && !areas.term.is_empty());
+        panes.toggle_term();
+        assert!(!panes.toggle_zen());
+        assert!(panes.explorer_shown() && panes.term_shown());
     }
 }
