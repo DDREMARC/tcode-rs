@@ -1,18 +1,24 @@
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
-use unicode_width::UnicodeWidthStr;
+use ratatui::widgets::{Block, BorderType, Widget};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::Msg;
 
+const FILE_CAP: usize = 1000;
+const PREVIEW_MIN_WIDTH: u16 = 90;
 const MAX_RECENT: usize = 12;
 const MAX_DEPTH: usize = 32;
 const LOGOUT_COMMAND: &str = "gh auth logout --hostname github.com";
@@ -796,19 +802,297 @@ enum Mode {
     Repos(RepoPicker),
 }
 
-enum Entry {
-    Header(&'static str),
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Action {
     OpenFolder,
-    CloneUrl,
+    Clone,
     Repos,
     Account,
-    Project(PathBuf),
 }
 
-impl Entry {
-    fn selectable(&self) -> bool {
-        !matches!(self, Entry::Header(_))
+const ACTIONS: [Action; 4] = [Action::OpenFolder, Action::Clone, Action::Repos, Action::Account];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Focus {
+    List,
+    Search,
+    Button(usize),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Head {
+    Branch(String),
+    Detached(String),
+}
+
+impl Head {
+    pub fn parse(text: &str) -> Option<Head> {
+        let text = text.trim();
+        if let Some(target) = text.strip_prefix("ref:") {
+            let target = target.trim();
+            let name = target.strip_prefix("refs/heads/").unwrap_or(target);
+            return (!name.is_empty()).then(|| Head::Branch(name.to_string()));
+        }
+        let hash = text.len() >= 7 && text.chars().all(|c| c.is_ascii_hexdigit());
+        hash.then(|| Head::Detached(text[..7].to_string()))
     }
+
+    pub fn label(&self) -> &str {
+        match self {
+            Head::Branch(name) | Head::Detached(name) => name,
+        }
+    }
+}
+
+pub fn git_dir(project: &Path) -> Option<PathBuf> {
+    let dot = project.join(".git");
+    if dot.is_dir() {
+        return Some(dot);
+    }
+    let text = std::fs::read_to_string(&dot).ok()?;
+    let target = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
+    Some(if target.is_absolute() { target } else { project.join(target) })
+}
+
+pub fn relative_time(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    let (min, hour, day) = (60, 3600, 86_400);
+    match secs {
+        s if s < min => "ahora".to_string(),
+        s if s < hour => format!("hace {} min", s / min),
+        s if s < day => format!("hace {}h", s / hour),
+        s if s < 7 * day => format!("hace {}d", s / day),
+        s if s < 30 * day => format!("hace {} sem", s / (7 * day)),
+        s if s < 365 * day => match s / (30 * day) {
+            1 => "hace 1 mes".to_string(),
+            n => format!("hace {n} meses"),
+        },
+        s => match s / (365 * day) {
+            1 => "hace 1 año".to_string(),
+            n => format!("hace {n} años"),
+        },
+    }
+}
+
+pub fn matches_query(name: &str, path: &str, query: &str) -> bool {
+    let name = name.to_lowercase();
+    let path = path.to_lowercase();
+    query.split_whitespace().map(str::to_lowercase).all(|w| name.contains(&w) || path.contains(&w))
+}
+
+fn count_files(root: &Path, cap: usize) -> usize {
+    let mut stack = vec![root.to_path_buf()];
+    let mut count = 0;
+    while let Some(dir) = stack.pop() {
+        let Ok(read) = std::fs::read_dir(&dir) else { continue };
+        for entry in read.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                if entry.file_name() != ".git" {
+                    stack.push(entry.path());
+                }
+                continue;
+            }
+            count += 1;
+            if count > cap {
+                return count;
+            }
+        }
+    }
+    count
+}
+
+fn count_label(count: usize) -> String {
+    if count > FILE_CAP {
+        return format!("{FILE_CAP}+");
+    }
+    count.to_string()
+}
+
+fn last_commit(path: &Path) -> Option<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["log", "-1", "--format=%h %s"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !text.is_empty()).then_some(text)
+}
+
+struct Project {
+    path: PathBuf,
+    name: String,
+    short: String,
+    head: Option<Head>,
+    git: bool,
+    touched: Option<SystemTime>,
+    recent: bool,
+}
+
+impl Project {
+    fn scan(path: PathBuf, recent: bool, places: &Places) -> Self {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+        let short = places.short(&path);
+        let dir = git_dir(&path);
+        let head = dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("HEAD")).ok()).and_then(|t| Head::parse(&t));
+        let mut stamps = vec![path.clone()];
+        if let Some(d) = &dir {
+            stamps.extend([d.join("HEAD"), d.join("index"), d.join("logs").join("HEAD")]);
+        }
+        let touched = stamps.iter().filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).max();
+        Self { path, name, short, head, git: dir.is_some(), touched, recent }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct Details {
+    commit: Option<String>,
+    files: usize,
+}
+
+#[derive(Default)]
+struct DetailCache {
+    done: HashMap<PathBuf, Details>,
+    pending: HashSet<PathBuf>,
+}
+
+struct Inspector {
+    shared: Arc<Mutex<DetailCache>>,
+    worker: Option<Sender<PathBuf>>,
+    tx: Sender<Msg>,
+}
+
+impl Inspector {
+    fn new(tx: Sender<Msg>) -> Self {
+        Self { shared: Arc::default(), worker: None, tx }
+    }
+
+    fn lock(shared: &Mutex<DetailCache>) -> MutexGuard<'_, DetailCache> {
+        shared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn get(&self, path: &Path) -> Option<Details> {
+        Self::lock(&self.shared).done.get(path).cloned()
+    }
+
+    fn clear(&self) {
+        Self::lock(&self.shared).done.clear();
+    }
+
+    fn request(&mut self, path: &Path) {
+        {
+            let mut cache = Self::lock(&self.shared);
+            if cache.done.contains_key(path) || !cache.pending.insert(path.to_path_buf()) {
+                return;
+            }
+        }
+        let path = path.to_path_buf();
+        if let Some(worker) = &self.worker
+            && worker.send(path.clone()).is_ok()
+        {
+            return;
+        }
+        let (worker, jobs) = mpsc::channel();
+        let _ = worker.send(path);
+        self.worker = Some(worker);
+        let shared = Arc::clone(&self.shared);
+        let tx = self.tx.clone();
+        std::thread::spawn(move || Self::work(&jobs, &shared, &tx));
+    }
+
+    fn work(jobs: &Receiver<PathBuf>, shared: &Mutex<DetailCache>, tx: &Sender<Msg>) {
+        while let Ok(first) = jobs.recv() {
+            let mut batch: Vec<PathBuf> = std::iter::once(first).chain(jobs.try_iter()).collect();
+            let Some(path) = batch.pop() else { continue };
+            {
+                let mut cache = Self::lock(shared);
+                for skipped in &batch {
+                    cache.pending.remove(skipped);
+                }
+            }
+            let details = Details { commit: last_commit(&path), files: count_files(&path, FILE_CAP) };
+            {
+                let mut cache = Self::lock(shared);
+                cache.pending.remove(&path);
+                cache.done.insert(path, details);
+            }
+            if tx.send(Msg::Tick).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+enum Row {
+    Header(&'static str),
+    Gap,
+    Item(usize),
+}
+
+impl Row {
+    fn selectable(&self) -> bool {
+        matches!(self, Row::Item(_))
+    }
+}
+
+#[derive(Default)]
+struct Hits {
+    list: Rect,
+    search: Rect,
+    account: Rect,
+    buttons: Vec<(Rect, Action)>,
+}
+
+fn button_cells(width: u16, full: &[&str; 4], short: &[&str; 4]) -> (Vec<(u16, u16, u16)>, bool) {
+    for (labels, compact) in [(full, false), (short, true)] {
+        let natural: Vec<u16> = labels.iter().map(|l| l.width() as u16 + 4).collect();
+        let total = natural.iter().sum::<u16>() + 3;
+        if total <= width {
+            let extra = width - total;
+            let mut x = 0;
+            let mut cells = Vec::new();
+            for (i, w) in natural.iter().enumerate() {
+                let w = w + extra / 4 + u16::from((i as u16) < extra % 4);
+                cells.push((x, 0, w));
+                x += w + 1;
+            }
+            return (cells, compact);
+        }
+    }
+    let half = width.saturating_sub(1) / 2;
+    ((0..4u16).map(|i| ((i % 2) * (half + 1), i / 2, half)).collect(), true)
+}
+
+fn fit(text: &str, max: usize) -> String {
+    if text.width() <= max {
+        return text.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let w = c.width().unwrap_or(0);
+        if used + w + 1 > max {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    out.push('…');
+    out
+}
+
+fn put(buf: &mut Buffer, x: u16, y: u16, text: &str, max: u16, style: Style) -> u16 {
+    if max == 0 {
+        return x;
+    }
+    buf.set_stringn(x, y, fit(text, max as usize), max as usize, style).0
 }
 
 pub struct ProjectsScreen {
@@ -816,12 +1100,16 @@ pub struct ProjectsScreen {
     store: ProjectStore,
     tx: Sender<Msg>,
     visible: bool,
-    entries: Vec<Entry>,
+    projects: Vec<Project>,
+    rows: Vec<Row>,
     list: ListState,
+    query: LineInput,
+    focus: Focus,
     user: Option<String>,
     checked: bool,
     mode: Mode,
-    list_area: Rect,
+    inspector: Inspector,
+    hits: Hits,
 }
 
 impl ProjectsScreen {
@@ -829,14 +1117,18 @@ impl ProjectsScreen {
         Self {
             places,
             store,
+            inspector: Inspector::new(tx.clone()),
             tx,
             visible: false,
-            entries: Vec::new(),
+            projects: Vec::new(),
+            rows: Vec::new(),
             list: ListState::default(),
+            query: LineInput::new(""),
+            focus: Focus::List,
             user: None,
             checked: false,
             mode: Mode::List,
-            list_area: Rect::default(),
+            hits: Hits::default(),
         }
     }
 
@@ -847,6 +1139,9 @@ impl ProjectsScreen {
     pub fn show(&mut self) {
         self.visible = true;
         self.mode = Mode::List;
+        self.focus = Focus::List;
+        self.query = LineInput::new("");
+        self.inspector.clear();
         self.reload();
         Gh::spawn_account(self.tx.clone());
     }
@@ -874,33 +1169,57 @@ impl ProjectsScreen {
     fn reload(&mut self) {
         let recent = self.store.recent();
         let local: Vec<PathBuf> = self.places.local_projects().into_iter().filter(|p| !recent.contains(p)).collect();
-        let mut entries = vec![Entry::Header("ACCIONES"), Entry::OpenFolder, Entry::CloneUrl, Entry::Repos, Entry::Account];
-        if !recent.is_empty() {
-            entries.push(Entry::Header("RECIENTES"));
-            entries.extend(recent.iter().cloned().map(Entry::Project));
+        let places = &self.places;
+        let mut projects: Vec<Project> = recent.into_iter().map(|p| Project::scan(p, true, places)).collect();
+        projects.extend(local.into_iter().map(|p| Project::scan(p, false, places)));
+        self.projects = projects;
+        self.refilter();
+    }
+
+    fn refilter(&mut self) {
+        let query = self.query.text();
+        let hits: Vec<usize> = (0..self.projects.len())
+            .filter(|&i| matches_query(&self.projects[i].name, &self.projects[i].short, query))
+            .collect();
+        let mut rows = Vec::new();
+        for (title, recent) in [("RECIENTES", true), ("LOCALES", false)] {
+            let group: Vec<usize> = hits.iter().copied().filter(|&i| self.projects[i].recent == recent).collect();
+            if group.is_empty() {
+                continue;
+            }
+            if !rows.is_empty() {
+                rows.push(Row::Gap);
+            }
+            rows.push(Row::Header(title));
+            rows.extend(group.into_iter().map(Row::Item));
         }
-        if !local.is_empty() {
-            entries.push(Entry::Header("LOCALES"));
-            entries.extend(local.into_iter().map(Entry::Project));
-        }
-        let first_project = entries.iter().position(|e| matches!(e, Entry::Project(_)));
-        self.entries = entries;
+        self.rows = rows;
         self.list = ListState { height: self.list.height, ..ListState::default() };
-        self.list.select(first_project.unwrap_or(1) as isize, self.entries.len());
+        if let Some(first) = self.rows.iter().position(Row::selectable) {
+            self.list.select(first as isize, self.rows.len());
+            self.list.offset = 0;
+        }
+    }
+
+    fn selected(&self) -> Option<&Project> {
+        match self.rows.get(self.list.selected) {
+            Some(Row::Item(i)) => self.projects.get(*i),
+            _ => None,
+        }
     }
 
     fn go(&mut self, target: isize, dir: isize) {
-        let len = self.entries.len() as isize;
+        let len = self.rows.len() as isize;
         if len == 0 {
             return;
         }
         let mut i = target.clamp(0, len - 1);
-        while i >= 0 && i < len && !self.entries[i as usize].selectable() {
+        while i >= 0 && i < len && !self.rows[i as usize].selectable() {
             i += dir;
         }
         if i >= 0 && i < len {
             self.list.select(i, len as usize);
-            if self.entries[..i as usize].iter().all(|e| !e.selectable()) {
+            if self.rows[..i as usize].iter().all(|r| !r.selectable()) {
                 self.list.offset = 0;
             }
         }
@@ -930,30 +1249,35 @@ impl ProjectsScreen {
         }
     }
 
-    fn activate(&mut self, index: usize) -> Outcome {
-        match self.entries.get(index) {
-            Some(Entry::OpenFolder) => {
+    fn open_selected(&self) -> Outcome {
+        match self.selected() {
+            Some(project) => Outcome::Open(project.path.clone()),
+            None => Outcome::None,
+        }
+    }
+
+    fn run_action(&mut self, action: Action) -> Outcome {
+        match action {
+            Action::OpenFolder => {
                 let start = format!("{}/", self.places.short(self.places.base()));
                 self.mode = Mode::Prompt(PromptKind::Open, LineInput::new(&start));
             }
-            Some(Entry::CloneUrl) => self.mode = Mode::Prompt(PromptKind::Clone, LineInput::new("")),
-            Some(Entry::Repos) if self.checked && self.user.is_none() => {
+            Action::Clone => self.mode = Mode::Prompt(PromptKind::Clone, LineInput::new("")),
+            Action::Repos if self.checked && self.user.is_none() => {
                 return Outcome::Status("Inicia sesión en GitHub primero".to_string());
             }
-            Some(Entry::Repos) => {
+            Action::Repos => {
                 self.mode = Mode::Repos(RepoPicker::new());
                 Gh::spawn_repos(self.tx.clone());
             }
-            Some(Entry::Account) if self.user.is_some() => {
+            Action::Account if self.user.is_some() => {
                 let note = "Cerrando sesión de GitHub en la terminal".to_string();
                 return Outcome::Run { command: LOGOUT_COMMAND.to_string(), note };
             }
-            Some(Entry::Account) => {
+            Action::Account => {
                 let note = "Sigue los pasos en la terminal y vuelve con F6".to_string();
                 return Outcome::Run { command: login_command(Shell::native()), note };
             }
-            Some(Entry::Project(path)) => return Outcome::Open(path.clone()),
-            _ => {}
         }
         Outcome::None
     }
@@ -967,17 +1291,96 @@ impl ProjectsScreen {
     }
 
     fn list_key(&mut self, k: KeyEvent) -> Outcome {
+        let last = ACTIONS.len() - 1;
+        match k.code {
+            KeyCode::Tab => {
+                self.focus = match self.focus {
+                    Focus::Button(i) if i < last => Focus::Button(i + 1),
+                    Focus::Button(_) => Focus::List,
+                    _ => Focus::Button(0),
+                };
+                return Outcome::None;
+            }
+            KeyCode::BackTab => {
+                self.focus = match self.focus {
+                    Focus::Button(0) => Focus::List,
+                    Focus::Button(i) => Focus::Button(i - 1),
+                    _ => Focus::Button(last),
+                };
+                return Outcome::None;
+            }
+            _ => {}
+        }
+        match self.focus {
+            Focus::Button(i) => self.button_key(i, k),
+            Focus::Search => self.search_key(k),
+            Focus::List => self.browse_key(k),
+        }
+    }
+
+    fn navigate(&mut self, k: KeyEvent) -> Option<Outcome> {
         let s = self.list.selected as isize;
         let page = self.list.page();
         match k.code {
-            KeyCode::Esc => return Outcome::Close,
             KeyCode::Up => self.go(s - 1, -1),
             KeyCode::Down => self.go(s + 1, 1),
             KeyCode::PageUp => self.go(s - page, -1),
             KeyCode::PageDown => self.go(s + page, 1),
+            KeyCode::Enter => return Some(self.open_selected()),
+            _ => return None,
+        }
+        Some(Outcome::None)
+    }
+
+    fn browse_key(&mut self, k: KeyEvent) -> Outcome {
+        if let Some(outcome) = self.navigate(k) {
+            return outcome;
+        }
+        let plain = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match k.code {
+            KeyCode::Esc => return self.escape(),
             KeyCode::Home => self.go(0, 1),
             KeyCode::End => self.go(isize::MAX / 2, -1),
-            KeyCode::Enter => return self.activate(self.list.selected),
+            KeyCode::Char('/') => self.focus = Focus::Search,
+            KeyCode::Char(_) | KeyCode::Backspace if plain => {
+                self.focus = Focus::Search;
+                return self.search_key(k);
+            }
+            _ => {}
+        }
+        Outcome::None
+    }
+
+    fn search_key(&mut self, k: KeyEvent) -> Outcome {
+        if let Some(outcome) = self.navigate(k) {
+            return outcome;
+        }
+        if k.code == KeyCode::Esc {
+            return self.escape();
+        }
+        if self.query.handle(k) {
+            self.refilter();
+        }
+        Outcome::None
+    }
+
+    fn escape(&mut self) -> Outcome {
+        if self.query.text().is_empty() {
+            return Outcome::Close;
+        }
+        self.query = LineInput::new("");
+        self.focus = Focus::List;
+        self.refilter();
+        Outcome::None
+    }
+
+    fn button_key(&mut self, i: usize, k: KeyEvent) -> Outcome {
+        match k.code {
+            KeyCode::Left => self.focus = Focus::Button(i.saturating_sub(1)),
+            KeyCode::Right => self.focus = Focus::Button((i + 1).min(ACTIONS.len() - 1)),
+            KeyCode::Up | KeyCode::Esc => self.focus = Focus::List,
+            KeyCode::Char('/') => self.focus = Focus::Search,
+            KeyCode::Enter | KeyCode::Char(' ') => return self.run_action(ACTIONS[i]),
             _ => {}
         }
         Outcome::None
@@ -1027,24 +1430,49 @@ impl ProjectsScreen {
                 picker.filter.insert_str(text);
                 picker.list = ListState { height: picker.list.height, ..ListState::default() };
             }
-            Mode::List => {}
+            Mode::List => {
+                self.focus = Focus::Search;
+                self.query.insert_str(text);
+                self.refilter();
+            }
         }
     }
 
     pub fn mouse(&mut self, m: MouseEvent) -> Outcome {
-        let inside = self.list_area.contains(ratatui::layout::Position::new(m.column, m.row));
-        let row = m.row.saturating_sub(self.list_area.y) as usize;
+        let pos = Position::new(m.column, m.row);
         match m.kind {
-            MouseEventKind::Down(MouseButton::Left) if inside => self.click(row),
+            MouseEventKind::Down(MouseButton::Left) => self.press(pos),
             MouseEventKind::ScrollUp => self.wheel(-3),
             MouseEventKind::ScrollDown => self.wheel(3),
             _ => Outcome::None,
         }
     }
 
+    fn press(&mut self, pos: Position) -> Outcome {
+        if let Some(&(_, action)) = self.hits.buttons.iter().find(|(r, _)| r.contains(pos)) {
+            if let Some(i) = ACTIONS.iter().position(|a| *a == action) {
+                self.focus = Focus::Button(i);
+            }
+            self.mode = Mode::List;
+            return self.run_action(action);
+        }
+        if self.hits.account.contains(pos) {
+            return self.run_action(Action::Account);
+        }
+        let in_list = matches!(self.mode, Mode::List);
+        if in_list && self.hits.search.contains(pos) {
+            self.focus = Focus::Search;
+            return Outcome::None;
+        }
+        if self.hits.list.contains(pos) {
+            return self.click((pos.y - self.hits.list.y) as usize);
+        }
+        Outcome::None
+    }
+
     fn wheel(&mut self, delta: isize) -> Outcome {
         match &mut self.mode {
-            Mode::List => self.list.scroll(delta, self.entries.len()),
+            Mode::List => self.list.scroll(delta, self.rows.len()),
             Mode::Repos(picker) => {
                 let len = picker.matches().len();
                 picker.list.scroll(delta, len);
@@ -1058,10 +1486,16 @@ impl ProjectsScreen {
         match &mut self.mode {
             Mode::List => {
                 let index = self.list.offset + row;
-                if self.entries.get(index).is_some_and(Entry::selectable) {
-                    self.list.select(index as isize, self.entries.len());
-                    return self.activate(index);
+                if !self.rows.get(index).is_some_and(Row::selectable) {
+                    return Outcome::None;
                 }
+                if matches!(self.focus, Focus::Button(_)) {
+                    self.focus = Focus::List;
+                }
+                if index == self.list.selected {
+                    return self.open_selected();
+                }
+                self.list.select(index as isize, self.rows.len());
                 Outcome::None
             }
             Mode::Repos(picker) => match picker.row(row) {
@@ -1072,109 +1506,257 @@ impl ProjectsScreen {
         }
     }
 
-    pub fn render(&mut self, area: Rect, buf: &mut Buffer, theme: &Theme) -> Option<(u16, u16)> {
-        let width = area.width as usize;
-        let text = |buf: &mut Buffer, x: u16, y: u16, s: &str, style: Style| {
-            buf.set_stringn(x, y, s, (area.right().saturating_sub(x)) as usize, style).0
-        };
-        let base = Style::default().fg(theme.text);
-        let dim = Style::default().fg(theme.dim);
-        let title = Style::default().fg(theme.main).add_modifier(Modifier::BOLD);
-        let prompt = Style::default().fg(theme.text).bg(theme.row_idle);
-        let x = text(buf, area.x + 1, area.y, "Proyectos", title);
-        let account = match (&self.user, self.checked) {
-            (Some(user), _) => (format!("   ● GitHub: {user}"), theme.done),
-            (None, true) => ("   ○ GitHub: sin sesión".to_string(), theme.dim),
-            (None, false) => ("   … GitHub: comprobando".to_string(), theme.dim),
-        };
-        text(buf, x, area.y, &account.0, Style::default().fg(account.1));
+    fn hint(&self) -> &'static str {
+        match (&self.mode, self.focus) {
+            (Mode::Prompt(..), _) => "Enter confirmar · Esc cancelar",
+            (Mode::Repos(_), _) => "↑↓ elegir · Enter clonar y abrir · Esc volver",
+            (Mode::List, Focus::Search) => "Escribe para filtrar · ↑↓ elegir · Enter abrir · Tab acciones · Esc limpiar",
+            (Mode::List, Focus::Button(_)) => "←→ elegir · Enter activar · Tab siguiente · Esc volver a la lista",
+            (Mode::List, Focus::List) => "↑↓ elegir · Enter abrir · / buscar · Tab acciones · Esc cerrar",
+        }
+    }
 
+    fn account_label(&self) -> (String, bool, &'static str) {
+        match (&self.user, self.checked) {
+            (Some(user), _) => (format!("● GitHub: {user}"), false, "Cerrar sesión"),
+            (None, true) => ("○ Iniciar sesión".to_string(), true, "Iniciar sesión"),
+            (None, false) => ("… GitHub".to_string(), false, "Iniciar sesión"),
+        }
+    }
+
+    pub fn render(&mut self, area: Rect, buf: &mut Buffer, theme: &Theme) -> Option<(u16, u16)> {
+        self.hits = Hits::default();
+        if area.width < 12 || area.height < 5 {
+            return None;
+        }
+        let inner = Rect::new(area.x + 1, area.y, area.width - 2, area.height);
+        let dim = Style::default().fg(theme.dim);
+        let footer = inner.bottom() - 1;
+        put(buf, inner.x, footer, self.hint(), inner.width, dim);
+
+        let (status, clickable, account) = self.account_label();
+        let status_style = match (&self.user, clickable) {
+            (Some(_), _) => Style::default().fg(theme.done),
+            (None, true) => Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
+            (None, false) => dim,
+        };
+        let status_w = (status.width() as u16).min(inner.width / 2);
+        let status_x = inner.right() - status_w;
+        put(buf, status_x, inner.y, &status, status_w, status_style);
+        if clickable {
+            self.hits.account = Rect::new(status_x, inner.y, status_w, 1);
+        }
+
+        let buttons_top = self.render_buttons(inner, footer, account, buf, theme);
+        let field = Rect::new(inner.x, inner.y, status_x.saturating_sub(inner.x + 2), 1);
         let mut cursor = None;
-        let mut top = area.y + 2;
-        let hint;
         match &mut self.mode {
-            Mode::List => hint = "↑↓ elegir · Enter abrir · Esc cerrar · F6 alternar · Ctrl+Q salir",
+            Mode::List => {
+                let focused = self.focus == Focus::Search;
+                let bg = if focused { theme.row_focus } else { theme.row_idle };
+                buf.set_style(field, Style::default().bg(bg));
+                put(buf, field.x + 1, field.y, "/", field.width.saturating_sub(1), Style::default().fg(theme.main).bg(bg));
+                let text_x = field.x + 3;
+                let room = field.right().saturating_sub(text_x + 1);
+                if self.query.text().is_empty() && !focused {
+                    put(buf, text_x, field.y, "buscar proyectos", room, dim.bg(bg));
+                } else {
+                    put(buf, text_x, field.y, self.query.text(), room, Style::default().fg(theme.text).bg(bg));
+                }
+                let col = text_x + self.query.cursor_column() as u16;
+                if focused && col < field.right() {
+                    cursor = Some((col, field.y));
+                }
+                self.hits.search = field;
+                let top = inner.y + 2;
+                let content = Rect::new(inner.x, top, inner.width, buttons_top.saturating_sub(top + 1));
+                self.render_browser(content, buf, theme);
+            }
             Mode::Prompt(kind, input) => {
                 let label = match kind {
                     PromptKind::Open => "Abrir carpeta (ruta, ~ es tu home)",
                     PromptKind::Clone => "Clonar (URL de git o dueño/repo de GitHub)",
                 };
-                text(buf, area.x + 1, area.y + 2, label, dim);
-                buf.set_style(Rect::new(area.x + 1, area.y + 3, area.width.saturating_sub(2), 1), prompt);
-                text(buf, area.x + 2, area.y + 3, input.text(), prompt);
-                let col = area.x + 2 + input.cursor_column() as u16;
-                if col < area.right() {
-                    cursor = Some((col, area.y + 3));
-                }
-                top = area.y + 5;
-                hint = "Enter confirmar · Esc cancelar";
+                put(buf, inner.x, inner.y, label, field.width, dim);
+                cursor = Self::render_input(buf, inner, input, theme);
             }
             Mode::Repos(picker) => {
-                text(buf, area.x + 1, area.y + 2, "Mis repos de GitHub · escribe para filtrar", dim);
-                buf.set_style(Rect::new(area.x + 1, area.y + 3, area.width.saturating_sub(2), 1), prompt);
-                text(buf, area.x + 2, area.y + 3, picker.filter.text(), prompt);
-                let col = area.x + 2 + picker.filter.cursor_column() as u16;
-                if col < area.right() {
-                    cursor = Some((col, area.y + 3));
-                }
-                top = area.y + 5;
-                hint = "↑↓ elegir · Enter clonar y abrir · Esc volver";
-            }
-        }
-        let bottom = area.bottom().saturating_sub(1);
-        text(buf, area.x + 1, bottom, hint, dim);
-        let rows = bottom.saturating_sub(top).saturating_sub(1);
-        self.list_area = Rect::new(area.x, top, area.width, rows);
-        let list_area = self.list_area;
-        if let Mode::Repos(picker) = &mut self.mode {
-            picker.render(list_area, buf, theme);
-            return cursor;
-        }
-        let selecting = matches!(self.mode, Mode::List);
-        self.list.set_height(rows as usize, self.entries.len());
-        for (i, entry) in self.entries.iter().enumerate().skip(self.list.offset).take(rows as usize) {
-            let y = top + (i - self.list.offset) as u16;
-            let mut style = base;
-            let mut muted = dim;
-            if selecting && i == self.list.selected {
-                style = style.fg(theme.text).bg(theme.row_focus);
-                muted = muted.bg(theme.row_focus);
-                buf.set_style(Rect::new(area.x, y, area.width, 1), Style::default().bg(theme.row_focus));
-            }
-            match entry {
-                Entry::Header(name) => {
-                    text(buf, area.x + 1, y, name, dim.add_modifier(Modifier::BOLD));
-                }
-                Entry::OpenFolder => {
-                    text(buf, area.x + 2, y, "Abrir una carpeta…", style);
-                }
-                Entry::CloneUrl => {
-                    text(buf, area.x + 2, y, "Clonar desde URL o dueño/repo…", style);
-                }
-                Entry::Repos => {
-                    text(buf, area.x + 2, y, "Mis repos de GitHub…", style);
-                }
-                Entry::Account => {
-                    let label = match &self.user {
-                        Some(user) => format!("Cerrar sesión de GitHub ({user})"),
-                        None => "Iniciar sesión en GitHub".to_string(),
-                    };
-                    text(buf, area.x + 2, y, &label, style);
-                }
-                Entry::Project(path) => {
-                    let git = path.join(".git").exists();
-                    let icon_style = if git { style.fg(theme.main) } else { muted };
-                    text(buf, area.x + 2, y, if git { "⎇" } else { "▢" }, icon_style);
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let x = text(buf, area.x + 4, y, &name, style.add_modifier(Modifier::BOLD));
-                    if path.parent() != Some(self.places.base()) && (x - area.x) as usize + 4 < width {
-                        let parent = path.parent().map(|p| self.places.short(p)).unwrap_or_default();
-                        text(buf, x + 2, y, &parent, muted);
-                    }
-                }
+                put(buf, inner.x, inner.y, "Mis repositorios de GitHub · escribe para filtrar", field.width, dim);
+                cursor = Self::render_input(buf, inner, &picker.filter, theme);
+                let top = inner.y + 3;
+                let list = Rect::new(area.x, top, area.width, buttons_top.saturating_sub(top + 1));
+                self.hits.list = list;
+                picker.render(list, buf, theme);
             }
         }
         cursor
+    }
+
+    fn render_input(buf: &mut Buffer, inner: Rect, input: &LineInput, theme: &Theme) -> Option<(u16, u16)> {
+        let y = inner.y + 1;
+        if y >= inner.bottom() {
+            return None;
+        }
+        let style = Style::default().fg(theme.text).bg(theme.row_idle);
+        buf.set_style(Rect::new(inner.x, y, inner.width, 1), style);
+        put(buf, inner.x + 1, y, input.text(), inner.width.saturating_sub(2), style);
+        let col = inner.x + 1 + input.cursor_column() as u16;
+        (col < inner.right()).then_some((col, y))
+    }
+
+    fn render_buttons(&mut self, inner: Rect, footer: u16, account: &str, buf: &mut Buffer, theme: &Theme) -> u16 {
+        let full = ["Abrir carpeta", "Clonar repositorio", "Mis repositorios de GitHub", account];
+        let short = ["Abrir", "Clonar", "Mis repos", account];
+        let (cells, compact) = button_cells(inner.width, &full, &short);
+        let labels = if compact { short } else { full };
+        let rows = cells.iter().map(|c| c.1).max().unwrap_or(0) + 1;
+        let height = if inner.height >= 16 { 3 } else { 1 };
+        let top = footer.saturating_sub(rows * height);
+        if top < inner.y + 3 {
+            return footer;
+        }
+        for (i, &(dx, row, w)) in cells.iter().enumerate() {
+            let rect = Rect::new(inner.x + dx, top + row * height, w, height);
+            let focused = matches!(self.mode, Mode::List) && self.focus == Focus::Button(i);
+            let label = fit(labels[i], w.saturating_sub(4) as usize);
+            let label_x = rect.x + (w.saturating_sub(label.width() as u16)) / 2;
+            let label_y = rect.y + height / 2;
+            if height == 3 {
+                Block::bordered().border_type(BorderType::Rounded).border_style(theme.border(focused)).render(rect, buf);
+                let style = if focused {
+                    Style::default().fg(theme.main).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.text)
+                };
+                put(buf, label_x, label_y, &label, w.saturating_sub(2), style);
+            } else {
+                let style = if focused {
+                    Style::default().fg(theme.on_main).bg(theme.main).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.text).bg(theme.row_idle)
+                };
+                buf.set_style(rect, style);
+                put(buf, label_x, label_y, &label, w.saturating_sub(2), style);
+            }
+            self.hits.buttons.push((rect, ACTIONS[i]));
+        }
+        top
+    }
+
+    fn render_browser(&mut self, content: Rect, buf: &mut Buffer, theme: &Theme) {
+        if content.height == 0 {
+            return;
+        }
+        let wide = content.width + 2 >= PREVIEW_MIN_WIDTH;
+        let list_w = if wide { content.width * 3 / 5 } else { content.width };
+        let list = Rect::new(content.x, content.y, list_w, content.height);
+        self.render_list(list, buf, theme);
+        if wide {
+            let card = Rect::new(list.right() + 2, content.y, content.right().saturating_sub(list.right() + 2), content.height);
+            self.render_card(card, buf, theme);
+        }
+    }
+
+    fn render_list(&mut self, rect: Rect, buf: &mut Buffer, theme: &Theme) {
+        self.hits.list = rect;
+        self.list.set_height(rect.height as usize, self.rows.len());
+        let dim = Style::default().fg(theme.dim);
+        if self.rows.is_empty() {
+            let message = if self.query.text().is_empty() {
+                format!("No hay proyectos en {}. Abre una carpeta o clona un repositorio", self.places.short(self.places.base()))
+            } else {
+                format!("Sin resultados para «{}»", self.query.text())
+            };
+            put(buf, rect.x + 1, rect.y, &message, rect.width.saturating_sub(1), dim);
+            return;
+        }
+        let now = SystemTime::now();
+        let active = matches!(self.mode, Mode::List) && matches!(self.focus, Focus::List | Focus::Search);
+        let (offset, selected) = (self.list.offset, self.list.selected);
+        for (i, row) in self.rows.iter().enumerate().skip(offset).take(rect.height as usize) {
+            let y = rect.y + (i - offset) as u16;
+            let index = match row {
+                Row::Gap => continue,
+                Row::Header(title) => {
+                    put(buf, rect.x + 1, y, title, rect.width.saturating_sub(1), dim.add_modifier(Modifier::BOLD));
+                    continue;
+                }
+                Row::Item(index) => *index,
+            };
+            let project = &self.projects[index];
+            let mut name = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
+            let mut branch = Style::default().fg(theme.main);
+            let mut muted = dim;
+            if i == selected {
+                let (fg, bg) = if active { (Some(theme.on_main), theme.main) } else { (None, theme.row_focus) };
+                buf.set_style(Rect::new(rect.x, y, rect.width, 1), Style::default().bg(bg));
+                for style in [&mut name, &mut branch, &mut muted] {
+                    *style = style.bg(bg);
+                    if let Some(fg) = fg {
+                        *style = style.fg(fg);
+                    }
+                }
+            }
+            let right = rect.right().saturating_sub(1);
+            let mut limit = right;
+            let when = project.touched.map(|t| relative_time(now.duration_since(t).unwrap_or_default()));
+            if let Some(when) = when.filter(|_| rect.width >= 36) {
+                let w = when.width() as u16;
+                put(buf, right - w, y, &when, w, muted);
+                limit = right.saturating_sub(w + 2);
+            }
+            let mut x = put(buf, rect.x + 2, y, &project.name, limit.saturating_sub(rect.x + 2), name);
+            if let Some(head) = &project.head
+                && x + 6 < limit
+            {
+                x = put(buf, x + 2, y, &format!("⎇ {}", head.label()), limit - x - 2, branch);
+            }
+            if x + 6 < limit {
+                put(buf, x + 2, y, &project.short, limit - x - 2, muted);
+            }
+        }
+    }
+
+    fn render_card(&mut self, rect: Rect, buf: &mut Buffer, theme: &Theme) {
+        if rect.width < 10 || rect.height < 3 {
+            return;
+        }
+        Block::bordered().border_type(BorderType::Rounded).border_style(theme.border(false)).render(rect, buf);
+        let body = Rect::new(rect.x + 2, rect.y + 1, rect.width.saturating_sub(4), rect.height.saturating_sub(2));
+        let dim = Style::default().fg(theme.dim);
+        let Some(project) = self.selected() else {
+            put(buf, body.x, body.y, "Ningún proyecto seleccionado", body.width, dim);
+            return;
+        };
+        let path = project.path.clone();
+        let details = self.inspector.get(&path);
+        let mut lines: Vec<(&str, String)> = vec![("Ruta", project.short.clone())];
+        lines.push(("Rama", project.head.as_ref().map_or_else(|| "sin git".to_string(), |h| h.label().to_string())));
+        let commit = match (&details, project.git) {
+            (_, false) => "—".to_string(),
+            (None, true) => "cargando…".to_string(),
+            (Some(d), true) => d.commit.clone().unwrap_or_else(|| "sin commits".to_string()),
+        };
+        lines.push(("Último commit", commit));
+        lines.push(("Archivos", details.as_ref().map_or_else(|| "…".to_string(), |d| count_label(d.files))));
+        if let Some(t) = project.touched {
+            lines.push(("Modificado", relative_time(SystemTime::now().duration_since(t).unwrap_or_default())));
+        }
+        let title = Style::default().fg(theme.main).add_modifier(Modifier::BOLD);
+        put(buf, body.x, body.y, &project.name, body.width, title);
+        let label_w = 15.min(body.width / 2);
+        let value = Style::default().fg(theme.text);
+        for (n, (label, text)) in lines.iter().enumerate() {
+            let y = body.y + 2 + n as u16;
+            if y >= body.bottom() {
+                break;
+            }
+            put(buf, body.x, y, label, label_w, dim);
+            put(buf, body.x + label_w, y, text, body.width - label_w, value);
+        }
+        if details.is_none() {
+            self.inspector.request(&path);
+        }
     }
 }
 
@@ -1443,5 +2025,237 @@ mod tests {
         assert_eq!(input.text(), "ab");
         input.insert_str("ñ\n");
         assert_eq!(input.text(), "añb");
+    }
+
+    fn screen(tmp: &TempDir) -> (ProjectsScreen, std::sync::mpsc::Receiver<Msg>) {
+        let base = tmp.dir("base");
+        for name in ["alfa", "beta", "gamma-web"] {
+            std::fs::create_dir_all(base.join(name)).unwrap();
+        }
+        std::fs::create_dir_all(base.join("alfa").join(".git")).unwrap();
+        std::fs::write(base.join("alfa").join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let places = Places::new(tmp.0.clone(), base);
+        let mut screen = ProjectsScreen::new(places, tmp.store(), tx);
+        screen.reload();
+        (screen, rx)
+    }
+
+    fn names(screen: &ProjectsScreen) -> Vec<String> {
+        screen
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item(i) => Some(screen.projects[*i].name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn dump(buf: &Buffer) -> String {
+        let area = buf.area;
+        let mut out = String::new();
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    fn type_text(screen: &mut ProjectsScreen, text: &str) {
+        for c in text.chars() {
+            screen.key(KeyCode::Char(c).into());
+        }
+    }
+
+    #[test]
+    fn head_parses_branch_and_detached() {
+        assert_eq!(Head::parse("ref: refs/heads/main\n"), Some(Head::Branch("main".into())));
+        assert_eq!(Head::parse("ref: refs/heads/feature/x"), Some(Head::Branch("feature/x".into())));
+        assert_eq!(Head::parse("ref: refs/remotes/o/m"), Some(Head::Branch("refs/remotes/o/m".into())));
+        assert_eq!(Head::parse("0123456789abcdef0123456789abcdef01234567\n"), Some(Head::Detached("0123456".into())));
+        assert_eq!(Head::parse("ref: "), None);
+        assert_eq!(Head::parse("basura"), None);
+        assert_eq!(Head::parse(""), None);
+    }
+
+    #[test]
+    fn git_dir_follows_gitdir_files() {
+        let tmp = TempDir::new();
+        let plain = tmp.dir("plain");
+        assert_eq!(git_dir(&plain), None);
+        let repo = tmp.dir("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        assert_eq!(git_dir(&repo), Some(repo.join(".git")));
+        let linked = tmp.dir("linked");
+        std::fs::write(linked.join(".git"), "gitdir: ../repo/.git/worktrees/linked\n").unwrap();
+        assert_eq!(git_dir(&linked), Some(linked.join("../repo/.git/worktrees/linked")));
+        let absolute = tmp.dir("absolute");
+        std::fs::write(absolute.join(".git"), format!("gitdir: {}", repo.join(".git").display())).unwrap();
+        assert_eq!(git_dir(&absolute), Some(repo.join(".git")));
+    }
+
+    #[test]
+    fn project_scan_reads_branch() {
+        let tmp = TempDir::new();
+        let repo = tmp.dir("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git").join("HEAD"), "ref: refs/heads/dev\n").unwrap();
+        let places = Places::new(tmp.0.clone(), tmp.0.clone());
+        let project = Project::scan(repo, false, &places);
+        assert_eq!(project.head, Some(Head::Branch("dev".into())));
+        assert!(project.git);
+        assert_eq!(project.short, "~/repo");
+        assert!(project.touched.is_some());
+        let plain = Project::scan(tmp.dir("plain"), true, &places);
+        assert_eq!(plain.head, None);
+        assert!(!plain.git);
+    }
+
+    #[test]
+    fn relative_time_formats() {
+        let s = Duration::from_secs;
+        assert_eq!(relative_time(s(5)), "ahora");
+        assert_eq!(relative_time(s(5 * 60)), "hace 5 min");
+        assert_eq!(relative_time(s(2 * 3600 + 59)), "hace 2h");
+        assert_eq!(relative_time(s(3 * 86_400)), "hace 3d");
+        assert_eq!(relative_time(s(15 * 86_400)), "hace 2 sem");
+        assert_eq!(relative_time(s(40 * 86_400)), "hace 1 mes");
+        assert_eq!(relative_time(s(100 * 86_400)), "hace 3 meses");
+        assert_eq!(relative_time(s(400 * 86_400)), "hace 1 año");
+        assert_eq!(relative_time(s(800 * 86_400)), "hace 2 años");
+    }
+
+    #[test]
+    fn query_matches_name_or_path_ignoring_case() {
+        assert!(matches_query("TCode", "~/Proyectos/tcode", ""));
+        assert!(matches_query("TCode", "~/Proyectos/tcode", "tco"));
+        assert!(matches_query("web", "~/Trabajo/web", "trabajo"));
+        assert!(matches_query("web", "~/Trabajo/web", "trab  WEB"));
+        assert!(!matches_query("web", "~/Trabajo/web", "api"));
+        assert!(!matches_query("web", "~/Trabajo/web", "web api"));
+    }
+
+    #[test]
+    fn typing_filters_and_esc_clears_then_closes() {
+        let tmp = TempDir::new();
+        let (mut screen, _rx) = screen(&tmp);
+        assert_eq!(names(&screen), vec!["alfa", "beta", "gamma-web"]);
+        screen.key(KeyCode::Char('/').into());
+        assert_eq!(screen.focus, Focus::Search);
+        type_text(&mut screen, "ET");
+        assert_eq!(names(&screen), vec!["beta"]);
+        assert_eq!(screen.selected().map(|p| p.name.as_str()), Some("beta"));
+        assert!(matches!(screen.key(KeyCode::Enter.into()), Outcome::Open(p) if p.ends_with("beta")));
+        type_text(&mut screen, "zz");
+        assert!(names(&screen).is_empty());
+        assert!(matches!(screen.key(KeyCode::Esc.into()), Outcome::None));
+        assert_eq!(screen.query.text(), "");
+        assert_eq!(names(&screen).len(), 3);
+        assert!(matches!(screen.key(KeyCode::Esc.into()), Outcome::Close));
+    }
+
+    #[test]
+    fn recent_and_local_are_grouped() {
+        let tmp = TempDir::new();
+        let (mut screen, _rx) = screen(&tmp);
+        screen.remember(&tmp.0.join("base").join("gamma-web")).unwrap();
+        screen.reload();
+        let headers: Vec<&str> = screen
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Header(h) => Some(*h),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(headers, vec!["RECIENTES", "LOCALES"]);
+        assert_eq!(names(&screen), vec!["gamma-web", "alfa", "beta"]);
+        assert_eq!(screen.selected().map(|p| p.name.as_str()), Some("gamma-web"));
+        screen.key(KeyCode::Down.into());
+        assert_eq!(screen.selected().map(|p| p.name.as_str()), Some("alfa"));
+    }
+
+    #[test]
+    fn tab_moves_through_buttons() {
+        let tmp = TempDir::new();
+        let (mut screen, _rx) = screen(&tmp);
+        screen.key(KeyCode::Tab.into());
+        assert_eq!(screen.focus, Focus::Button(0));
+        screen.key(KeyCode::Right.into());
+        assert_eq!(screen.focus, Focus::Button(1));
+        screen.key(KeyCode::Enter.into());
+        assert!(matches!(screen.mode, Mode::Prompt(PromptKind::Clone, _)));
+        screen.key(KeyCode::Esc.into());
+        for _ in 0..3 {
+            screen.key(KeyCode::Tab.into());
+        }
+        assert_eq!(screen.focus, Focus::List);
+        screen.key(KeyCode::BackTab.into());
+        assert_eq!(screen.focus, Focus::Button(3));
+    }
+
+    #[test]
+    fn files_are_counted_with_a_cap() {
+        let tmp = TempDir::new();
+        let root = tmp.dir("root");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join("a"), "").unwrap();
+        std::fs::write(root.join("src").join("b"), "").unwrap();
+        std::fs::write(root.join(".git").join("HEAD"), "").unwrap();
+        assert_eq!(count_files(&root, 10), 2);
+        assert_eq!(count_files(&root, 1), 2);
+        assert_eq!(count_label(999), "999");
+        assert_eq!(count_label(FILE_CAP + 1), "1000+");
+    }
+
+    #[test]
+    fn buttons_shorten_then_wrap() {
+        let full = ["Abrir carpeta", "Clonar repositorio", "Mis repositorios de GitHub", "Cerrar sesión"];
+        let short = ["Abrir", "Clonar", "Mis repos", "Cerrar sesión"];
+        let (cells, compact) = button_cells(120, &full, &short);
+        assert!(!compact);
+        assert!(cells.iter().all(|c| c.1 == 0));
+        let last = cells[3];
+        assert_eq!(last.0 + last.2, 120);
+        let (cells, compact) = button_cells(70, &full, &short);
+        assert!(compact && cells.iter().all(|c| c.1 == 0));
+        let (cells, compact) = button_cells(40, &full, &short);
+        assert!(compact);
+        assert_eq!(cells.iter().map(|c| c.1).max(), Some(1));
+    }
+
+    #[test]
+    fn render_wide_and_narrow() {
+        let tmp = TempDir::new();
+        let (mut screen, _rx) = screen(&tmp);
+        let theme = Theme::by_name("original");
+        let mut wide = Buffer::empty(Rect::new(0, 0, 130, 30));
+        screen.render(Rect::new(1, 1, 128, 28), &mut wide, &theme);
+        let text = dump(&wide);
+        assert!(!text.lines().any(|l| l.trim_start().starts_with("Proyectos")));
+        for needle in ["buscar proyectos", "LOCALES", "⎇ main", "Último commit", "Abrir carpeta", "Mis repositorios de GitHub", "Tab acciones"] {
+            assert!(text.contains(needle), "falta {needle}:\n{text}");
+        }
+        assert_eq!(screen.hits.buttons.len(), 4);
+        let (button, action) = screen.hits.buttons[1];
+        assert_eq!(action, Action::Clone);
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: button.x + 1,
+            row: button.y + 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen.mouse(click);
+        assert!(matches!(screen.mode, Mode::Prompt(PromptKind::Clone, _)));
+        screen.key(KeyCode::Esc.into());
+        let mut narrow = Buffer::empty(Rect::new(0, 0, 60, 20));
+        screen.render(Rect::new(1, 1, 58, 18), &mut narrow, &theme);
+        let text = dump(&narrow);
+        assert!(!text.contains("Último commit"));
+        assert!(text.contains("Abrir"));
     }
 }
