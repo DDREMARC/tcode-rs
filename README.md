@@ -68,6 +68,7 @@ cp target/termux/tcode $PREFIX/bin/
 - El ejecutable queda en `target/termux/tcode`; al copiarlo a `$PREFIX/bin` basta con escribir `tcode`.
 - Para copiar y pegar con el resto de Android instala la app Termux:API y `pkg install termux-api`. Sin ella el portapapeles funciona solo dentro de T-CODE.
 - Sin teclas F: toca el chip **F10 menú** de la barra de arriba para ir a archivos, ejecutar, mover la terminal o cambiar el tema. Con el teclado en pantalla abierto se muestra solo el panel enfocado.
+- Pestañas: se arrastran para cambiar su orden y la fila se desplaza sola; las marcas ‹ › indican que hay más pestañas a un lado. Cada una tiene su × para cerrarla, y T-CODE avisa si tiene cambios sin guardar.
 
 ## Usar
 
