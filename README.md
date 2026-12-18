@@ -50,6 +50,25 @@ cargo install --git https://github.com/DDREMARC/tcode-rs --locked
 
 Para actualizar, repite el comando con `--force`.
 
+## Android (Termux)
+
+En Android se compila en el propio teléfono dentro de [Termux](https://termux.dev). Todavía sin probar en todos los equipos. El instalador de un comando (`install.sh`) detecta Termux y hace estos pasos solo; a mano son:
+
+```bash
+pkg install rust git
+git clone https://github.com/DDREMARC/tcode-rs
+cd tcode-rs
+termux-wake-lock              # que Android no duerma Termux mientras compila
+cargo build --profile termux -j2
+termux-wake-unlock
+cp target/termux/tcode $PREFIX/bin/
+```
+
+- El perfil `termux` compila sin LTO y en paralelo, más rápido y con menos memoria que `--release`. `-j2` evita que el teléfono se quede sin RAM.
+- El ejecutable queda en `target/termux/tcode`; al copiarlo a `$PREFIX/bin` basta con escribir `tcode`.
+- Para copiar y pegar con el resto de Android instala la app Termux:API y `pkg install termux-api`. Sin ella el portapapeles funciona solo dentro de T-CODE.
+- Sin teclas F: toca el chip **F10 menú** de la barra de arriba para ir a archivos, ejecutar, mover la terminal o cambiar el tema. Con el teclado en pantalla abierto se muestra solo el panel enfocado.
+
 ## Usar
 
 ```bash
@@ -65,12 +84,13 @@ tcode mi-carpeta      # abrir una carpeta
 | F7 | ejecutar el archivo abierto |
 | F8 | terminal abajo o a la derecha |
 | F9 | cambiar tema |
+| F10 | menú táctil con estas acciones |
 | Ctrl+B | mostrar u ocultar archivos |
 | Ctrl+J | mostrar u ocultar la terminal |
 | Ctrl+K | modo zen: solo el editor (otra vez para volver) |
 | Ctrl+Q | salir |
 
-La barra de arriba tiene F1, F6, F3 y F4 (resalta el panel activo). La fila de abajo muestra las acciones del panel enfocado y se pueden pulsar con el ratón. F2 y F4 vuelven a mostrar un panel oculto. Lo que ocultas se recuerda al volver a abrir.
+La barra de arriba tiene F1, F6, F3, F4 y F10 menú (resalta el panel activo). La fila de abajo muestra las acciones del panel enfocado y se pueden pulsar con el ratón. F2 y F4 vuelven a mostrar un panel oculto. Lo que ocultas se recuerda al volver a abrir.
 
 En el explorador: `n` archivo, `N` carpeta, `R` renombrar, `Supr` borrar, `/` buscar, `r` recargar.
 

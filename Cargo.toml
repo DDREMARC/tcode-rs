@@ -26,3 +26,9 @@ arboard = { version = "3.7.0", default-features = false, features = ["wayland-da
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[profile.termux]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+opt-level = 2
