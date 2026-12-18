@@ -7,7 +7,7 @@ use ratatui::widgets::{Clear, Paragraph, Widget};
 use crate::splash::Logo;
 use crate::theme::Theme;
 
-const KEYS: [(&str, &str); 15] = [
+const KEYS: [(&str, &str); 16] = [
     ("F1", "ayuda"),
     ("F2", "ir a archivos"),
     ("F3", "ir al editor"),
@@ -16,6 +16,7 @@ const KEYS: [(&str, &str); 15] = [
     ("F7", "ejecutar archivo"),
     ("F8", "terminal abajo/derecha"),
     ("F9", "cambiar tema"),
+    ("F10", "menú táctil"),
     ("Ctrl+B", "mostrar/ocultar archivos"),
     ("Ctrl+J", "mostrar/ocultar terminal"),
     ("Ctrl+K", "modo zen: solo el editor"),

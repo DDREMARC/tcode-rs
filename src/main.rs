@@ -6,6 +6,7 @@ mod explorer;
 mod files;
 mod image_view;
 mod layout;
+mod menu;
 mod prefs;
 mod projects;
 mod runner;

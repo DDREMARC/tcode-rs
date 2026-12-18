@@ -18,6 +18,7 @@ use crate::editor::Editors;
 use crate::explorer::{Action, Ask, Explorer};
 use crate::files::Files;
 use crate::layout::{Areas, PaneEvent, Panes};
+use crate::menu::Menu;
 use crate::prefs::Prefs;
 use crate::projects::{Json, Outcome, Places, ProjectStore, ProjectsScreen};
 use crate::runner;
@@ -39,43 +40,45 @@ const EXPLORER_HINTS: &[(&str, &str)] = &[
     ("Supr", "borrar"),
     ("/", "buscar"),
     ("r", "recargar"),
+    ("F7", "ejecutar"),
+    ("F9", "tema"),
     ("Ctrl+B", "ocultar"),
     ("Ctrl+J", "terminal"),
     ("Ctrl+K", "zen"),
-    ("F7", "ejecutar"),
-    ("F9", "tema"),
 ];
 
 const EDITOR_HINTS: &[(&str, &str)] = &[
     ("Ctrl+S", "guardar"),
     ("Ctrl+F", "buscar"),
     ("F7", "ejecutar"),
+    ("F9", "tema"),
     ("Ctrl+B", "archivos"),
     ("Ctrl+J", "terminal"),
     ("Ctrl+K", "zen"),
     ("Ctrl+W", "cerrar"),
-    ("F9", "tema"),
 ];
 
 const EMPTY_EDITOR_HINTS: &[(&str, &str)] = &[
     ("F2", "archivos"),
+    ("F9", "tema"),
     ("Ctrl+J", "terminal"),
     ("Ctrl+K", "zen"),
-    ("F9", "tema"),
 ];
 
 const TERM_HINTS: &[(&str, &str)] = &[
     ("F7", "ejecutar"),
     ("F8", "mover"),
+    ("F9", "tema"),
     ("Ctrl+J", "ocultar"),
     ("Ctrl+B", "archivos"),
     ("Ctrl+K", "zen"),
-    ("F9", "tema"),
 ];
 
 const PROJECT_HINTS: &[(&str, &str)] = &[("F6", "volver")];
 
 const QUIT: &str = "Ctrl+Q";
+
+const MENU: (&str, &str) = ("F10", "menú");
 
 struct Button {
     area: Rect,
@@ -168,6 +171,7 @@ pub struct App {
     rx: Receiver<Msg>,
     splash: Option<Splash>,
     about: About,
+    menu: Menu,
     modal: Option<Modal>,
     last_find: String,
     buttons: Vec<Button>,
@@ -232,6 +236,7 @@ impl App {
             rx,
             splash: Some(splash),
             about: About::new(),
+            menu: Menu::new(),
             modal: None,
             last_find: String::new(),
             buttons: Vec::new(),
@@ -276,6 +281,9 @@ impl App {
         if self.about.visible() {
             self.about.render(a.body, f.buffer_mut(), &self.theme);
         }
+        if self.menu.visible() {
+            self.menu.render(a.body, f.buffer_mut(), &self.theme);
+        }
     }
 
     fn hints(&self) -> &'static [(&'static str, &'static str)] {
@@ -291,6 +299,9 @@ impl App {
     }
 
     fn active_chip(&self) -> Option<&'static str> {
+        if self.menu.visible() {
+            return Some(MENU.0);
+        }
         if self.about.visible() {
             return Some("F1");
         }
@@ -328,7 +339,9 @@ impl App {
         f.render_widget(head, bar);
         self.buttons.clear();
         let quit = Button::width(QUIT, "salir");
-        let end = bar.right().saturating_sub(quit + 1);
+        let menu = Button::width(MENU.0, MENU.1);
+        let menu_x = bar.right().saturating_sub(quit + 1 + menu);
+        let end = menu_x.saturating_sub(1);
         let active = self.active_chip();
         for (key, label) in CHIPS {
             let width = Button::width(key, label);
@@ -345,6 +358,17 @@ impl App {
                 active == Some(*key),
             ));
             x += width + 1;
+        }
+        if menu_x >= bar.x && bar.width >= quit + 1 + menu {
+            let area = Rect::new(menu_x, bar.y, menu, 1);
+            self.buttons.push(Button::render(
+                f,
+                area,
+                MENU.0,
+                MENU.1,
+                &self.theme,
+                active == Some(MENU.0),
+            ));
         }
         if bar.width >= quit {
             let area = Rect::new(bar.right() - quit, bar.y, quit, 1);
@@ -965,6 +989,12 @@ impl App {
             self.open_armed = None;
         }
         self.status.clear();
+        if self.menu.visible() {
+            return match self.menu.key(k) {
+                Some(name) => self.press(key_event(name)),
+                None => Flow::Continue,
+            };
+        }
         if self.about.visible() {
             return self.on_about_key(k);
         }
@@ -974,6 +1004,10 @@ impl App {
         }
         if k.code == KeyCode::F(1) {
             self.about.toggle();
+            return Flow::Continue;
+        }
+        if k.code == KeyCode::F(10) && self.focus != Focus::Terminal {
+            self.menu.toggle();
             return Flow::Continue;
         }
         if self.projects.visible() {
@@ -1026,6 +1060,12 @@ impl App {
         if self.modal.is_some() {
             return Flow::Continue;
         }
+        if self.menu.visible() {
+            return match self.menu.mouse(m) {
+                Some(name) => self.press(key_event(name)),
+                None => Flow::Continue,
+            };
+        }
         if let Some(key) = self.button_at(m) {
             return self.press(key);
         }
@@ -1062,6 +1102,10 @@ impl App {
     fn press(&mut self, key: KeyEvent) -> Flow {
         if self.about.visible() && key.code != KeyCode::F(1) {
             self.about.hide();
+        }
+        if key.code == KeyCode::F(10) {
+            self.menu.toggle();
+            return Flow::Continue;
         }
         let plain = !key.modifiers.contains(KeyModifiers::CONTROL);
         let explorer_key = matches!(key.code, KeyCode::Char(_) | KeyCode::Delete) && plain;
