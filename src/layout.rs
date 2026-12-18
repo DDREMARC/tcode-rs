@@ -3,6 +3,8 @@ use ratatui::layout::{Constraint, Layout, Position, Rect};
 
 const MIN_EXPLORER: u16 = 16;
 const MAX_EXPLORER_PERCENT: u16 = 60;
+const NARROW_BODY: u16 = 70;
+const NARROW_EXPLORER_PERCENT: u16 = 35;
 const MIN_RIGHT_WIDTH: u16 = 20;
 const MIN_EDITOR_ROWS: u16 = 5;
 const MIN_TERM_ROWS: u16 = 4;
@@ -86,8 +88,8 @@ fn inner(area: Rect) -> Rect {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Drag {
-    Explorer(u16),
-    Split(u16),
+    Explorer(i32),
+    Split(i32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,6 +128,7 @@ pub struct Panes {
     drag: Option<Drag>,
     areas: Areas,
     split_live: bool,
+    term_focused: bool,
 }
 
 impl Panes {
@@ -136,6 +139,7 @@ impl Panes {
             drag: None,
             areas: Areas::default(),
             split_live: false,
+            term_focused: false,
         }
     }
 
@@ -153,6 +157,10 @@ impl Panes {
 
     pub fn term_shown(&self) -> bool {
         self.sizes.show_term
+    }
+
+    pub fn set_term_focused(&mut self, focused: bool) {
+        self.term_focused = focused;
     }
 
     pub fn zen(&self) -> bool {
@@ -202,7 +210,12 @@ impl Panes {
     }
 
     pub fn explorer_limits(width: u16) -> (u16, u16) {
-        let max = ((u32::from(width) * u32::from(MAX_EXPLORER_PERCENT) / 100) as u16)
+        let percent = if width < NARROW_BODY {
+            NARROW_EXPLORER_PERCENT
+        } else {
+            MAX_EXPLORER_PERCENT
+        };
+        let max = ((u32::from(width) * u32::from(percent) / 100) as u16)
             .min(width.saturating_sub(MIN_RIGHT_WIDTH));
         (MIN_EXPLORER.min(max), max.max(MIN_EXPLORER.min(max)))
     }
@@ -278,6 +291,10 @@ impl Panes {
             right.width
         };
         let Some((low, high)) = Self::split_limits(extent, side) else {
+            if !self.term_focused {
+                areas.term = Rect::default();
+                areas.editor = right;
+            }
             return;
         };
         let wanted = (extent as u32 * self.split() as u32 / PERMILLE) as u16;
@@ -329,8 +346,8 @@ impl Panes {
         let a = self.areas;
         if !a.explorer.is_empty() && a.body.contains(Position::new(pos.x, pos.y)) {
             let edge = a.explorer.right() - 1;
-            if pos.x == edge || pos.x == edge + 1 {
-                return Some(Drag::Explorer(pos.x - edge));
+            if Self::near(pos.x, edge) {
+                return Some(Drag::Explorer(i32::from(pos.x) - i32::from(edge)));
             }
         }
         if !self.split_live {
@@ -340,13 +357,16 @@ impl Panes {
             let edge = a.term.y - 1;
             let on_edge = pos.y == edge || pos.y == edge + 1;
             (on_edge && pos.x >= a.term.x && pos.x < a.term.right())
-                .then(|| Drag::Split(pos.y - edge))
+                .then(|| Drag::Split(i32::from(pos.y) - i32::from(edge)))
         } else {
             let edge = a.term.x - 1;
-            let on_edge = pos.x == edge || pos.x == edge + 1;
-            (on_edge && pos.y >= a.term.y && pos.y < a.term.bottom())
-                .then(|| Drag::Split(pos.x - edge))
+            (Self::near(pos.x, edge) && pos.y >= a.term.y && pos.y < a.term.bottom())
+                .then(|| Drag::Split(i32::from(pos.x) - i32::from(edge)))
         }
+    }
+
+    fn near(column: u16, edge: u16) -> bool {
+        (edge.saturating_sub(1)..=edge.saturating_add(1)).contains(&column)
     }
 
     fn follow(&mut self, pos: Position) {
@@ -358,14 +378,14 @@ impl Panes {
         }
     }
 
-    fn drag_explorer(&mut self, column: u16, delta: u16) {
+    fn drag_explorer(&mut self, column: u16, delta: i32) {
         let body = self.areas.body;
         let (low, high) = Self::explorer_limits(body.width);
-        let width = (column + 1).saturating_sub(delta).saturating_sub(body.x);
-        self.sizes.explorer = width.clamp(low, high);
+        let width = (i32::from(column) + 1 - delta - i32::from(body.x)).max(0);
+        self.sizes.explorer = (width.min(i32::from(u16::MAX)) as u16).clamp(low, high);
     }
 
-    fn drag_split(&mut self, pos: Position, delta: u16) {
+    fn drag_split(&mut self, pos: Position, delta: i32) {
         let a = self.areas;
         let stacked = self.stacked();
         let (start, end, extent) = if stacked {
@@ -378,7 +398,8 @@ impl Panes {
             return;
         };
         let cursor = if stacked { pos.y } else { pos.x };
-        let boundary = (cursor + 1).saturating_sub(delta).max(start);
+        let boundary =
+            (i32::from(cursor) + 1 - delta).clamp(i32::from(start), i32::from(end)) as u16;
         let size = end.saturating_sub(boundary).clamp(low, high);
         let permille = (size as u32 * PERMILLE).div_ceil(extent as u32);
         self.set_split(permille.min(PERMILLE) as u16);
@@ -454,11 +475,69 @@ mod tests {
     }
 
     #[test]
-    fn split_is_dropped_when_there_is_no_room() {
+    fn short_screen_shows_only_the_focused_pane() {
+        let short = Rect::new(0, 0, 120, 10);
         let mut panes = Panes::new(Sizes::default());
-        let areas = panes.layout(Rect::new(0, 0, 120, 10));
+        let areas = panes.layout(short);
+        assert!(areas.term.is_empty() && areas.term_inner.is_empty());
+        assert_eq!(areas.editor.height, 8);
+        assert_eq!(areas.editor.right(), areas.body.right());
+        panes.set_term_focused(true);
+        let areas = panes.layout(short);
         assert!(areas.editor.is_empty());
         assert_eq!(areas.term.height, 8);
+        assert_eq!(press(&mut panes, 60, areas.term.y), PaneEvent::Ignored);
+    }
+
+    #[test]
+    fn soft_keyboard_on_a_phone_keeps_the_editor_visible() {
+        let mut panes = Panes::new(Sizes {
+            show_explorer: false,
+            ..Sizes::default()
+        });
+        let areas = panes.layout(Rect::new(0, 0, 54, 12));
+        assert_eq!(areas.editor, areas.body);
+        assert!(areas.term.is_empty());
+        let areas = panes.layout(Rect::new(0, 0, 54, 24));
+        assert!(!areas.editor.is_empty() && !areas.term.is_empty());
+    }
+
+    #[test]
+    fn narrow_body_caps_the_explorer() {
+        let mut panes = Panes::new(Sizes::default());
+        let areas = panes.layout(Rect::new(0, 0, 54, 20));
+        assert_eq!(areas.explorer.width, 18);
+        assert!(areas.editor.width >= 36);
+        let mut panes = Panes::new(Sizes::default());
+        assert_eq!(panes.layout(Rect::new(0, 0, 70, 20)).explorer.width, 30);
+        assert_eq!(Panes::explorer_limits(60), (16, 21));
+    }
+
+    #[test]
+    fn vertical_dividers_accept_a_three_cell_touch() {
+        let mut panes = Panes::new(Sizes::default());
+        let areas = panes.layout(full());
+        let edge = areas.explorer.right() - 1;
+        for x in [edge - 1, edge, edge + 1] {
+            assert_eq!(press(&mut panes, x, 10), PaneEvent::Moved);
+            release(&mut panes, x, 10);
+        }
+        assert_eq!(press(&mut panes, edge - 2, 10), PaneEvent::Ignored);
+        assert_eq!(press(&mut panes, edge + 2, 10), PaneEvent::Ignored);
+        press(&mut panes, edge - 1, 10);
+        drag(&mut panes, edge + 9, 10);
+        release(&mut panes, edge + 9, 10);
+        assert_eq!(panes.sizes().explorer, 40);
+        let mut panes = Panes::new(Sizes {
+            side: Side::Right,
+            ..Sizes::default()
+        });
+        let areas = panes.layout(full());
+        let left = areas.term.x;
+        assert_eq!(press(&mut panes, left - 2, 12), PaneEvent::Moved);
+        drag(&mut panes, left + 8, 12);
+        release(&mut panes, left + 8, 12);
+        assert_eq!(panes.layout(full()).term.x, left + 10);
     }
 
     #[test]

@@ -257,6 +257,7 @@ impl App {
     }
 
     fn draw(&mut self, f: &mut Frame) {
+        self.panes.set_term_focused(self.focus == Focus::Terminal);
         let a = self.panes.layout(f.area());
         self.term.resize(a.term_inner.height, a.term_inner.width);
         if let Some(splash) = &self.splash {
