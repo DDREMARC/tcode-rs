@@ -1,6 +1,7 @@
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -475,6 +476,49 @@ pub struct Term {
     last_click: Option<(Instant, (u16, u16))>,
 }
 
+const TERMUX_PREFIX: &str = "/data/data/com.termux/files/usr";
+
+struct LoginShell {
+    shell: Option<OsString>,
+    prefix: Option<OsString>,
+    termux: bool,
+}
+
+impl LoginShell {
+    fn from_env() -> Self {
+        Self {
+            shell: std::env::var_os("SHELL"),
+            prefix: std::env::var_os("PREFIX"),
+            termux: cfg!(target_os = "android") || std::env::var_os("TERMUX_VERSION").is_some(),
+        }
+    }
+
+    fn pick(&self, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+        let declared = self
+            .shell
+            .as_ref()
+            .filter(|shell| !shell.is_empty())
+            .map(PathBuf::from);
+        if let Some(shell) = declared
+            && exists(&shell)
+        {
+            return Some(shell);
+        }
+        if !self.termux {
+            return None;
+        }
+        let prefix = self
+            .prefix
+            .as_ref()
+            .filter(|prefix| !prefix.is_empty())
+            .map_or_else(|| PathBuf::from(TERMUX_PREFIX), PathBuf::from);
+        ["bash", "sh"]
+            .iter()
+            .map(|name| prefix.join("bin").join(name))
+            .find(|candidate| exists(candidate))
+    }
+}
+
 fn nz(n: u16) -> NonZeroU16 {
     NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN)
 }
@@ -497,7 +541,11 @@ impl Term {
             ]);
             c
         } else {
-            CommandBuilder::new_default_prog()
+            let mut c = CommandBuilder::new_default_prog();
+            if let Some(shell) = LoginShell::from_env().pick(Path::is_file) {
+                c.env("SHELL", shell);
+            }
+            c
         };
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
@@ -856,6 +904,36 @@ pub fn encode_key(key: KeyEvent, app_cursor: bool) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn login(shell: Option<&str>, prefix: Option<&str>, termux: bool) -> LoginShell {
+        LoginShell {
+            shell: shell.map(OsString::from),
+            prefix: prefix.map(OsString::from),
+            termux,
+        }
+    }
+
+    #[test]
+    fn declared_shell_wins_when_it_exists() {
+        let shell = login(Some("/usr/bin/fish"), Some("/p"), true);
+        assert_eq!(shell.pick(|_| true), Some(PathBuf::from("/usr/bin/fish")));
+    }
+
+    #[test]
+    fn termux_falls_back_to_prefix_bash() {
+        let shell = login(Some("/bin/missing"), Some("/p"), true);
+        let found = shell.pick(|path| path == Path::new("/p/bin/bash"));
+        assert_eq!(found, Some(PathBuf::from("/p/bin/bash")));
+        let shell = login(None, None, true);
+        let found = shell.pick(|path| path.ends_with("bin/sh"));
+        assert_eq!(found, Some(Path::new(TERMUX_PREFIX).join("bin").join("sh")));
+    }
+
+    #[test]
+    fn desktop_without_shell_keeps_the_default() {
+        assert_eq!(login(None, Some("/usr"), false).pick(|_| true), None);
+        assert_eq!(login(Some(""), None, false).pick(|_| true), None);
+    }
 
     fn screen(text: &str) -> vt100::Parser {
         let mut p = vt100::Parser::new(nz(5), nz(40), 0);
