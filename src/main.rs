@@ -12,6 +12,7 @@ mod projects;
 mod runner;
 mod shell;
 mod splash;
+mod tabs;
 mod term;
 mod theme;
 

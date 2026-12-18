@@ -23,6 +23,7 @@ use crate::prefs::Prefs;
 use crate::projects::{Json, Outcome, Places, ProjectStore, ProjectsScreen};
 use crate::runner;
 use crate::splash::{Logo, Splash};
+use crate::tabs::TabHit;
 use crate::term::Term;
 use crate::theme::Theme;
 
@@ -1125,6 +1126,12 @@ impl App {
                 self.set_focus(Focus::Editor);
                 self.editors.mouse_down(m.column, m.row);
             }
+            MouseEventKind::Drag(MouseButton::Left) if self.editors.tab_dragging() => {
+                self.editors.drag_tab_to(m.column)
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.editors.tab_dragging() => {
+                self.editors.drop_tab()
+            }
             MouseEventKind::Drag(MouseButton::Left) if self.term.selecting() => {
                 self.term.select_drag(a.term_inner, m.column, m.row);
             }
@@ -1158,9 +1165,22 @@ impl App {
     }
 
     fn click_tab(&mut self, column: u16) {
-        if let Some(i) = self.editors.tab_at(column) {
-            self.editors.activate(i);
-            self.set_focus(Focus::Editor);
+        let Some(hit) = self.editors.tab_hit(column) else {
+            return;
+        };
+        self.set_focus(Focus::Editor);
+        match hit {
+            TabHit::Tab(i) => {
+                self.editors.activate(i);
+                self.editors.start_tab_drag(i);
+            }
+            TabHit::Close(i) => {
+                if self.editors.active_index() != i {
+                    self.editors.activate(i);
+                }
+                self.close_tab();
+            }
+            TabHit::Prev | TabHit::Next => self.editors.reveal_hidden(hit),
         }
     }
 

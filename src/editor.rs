@@ -12,10 +12,11 @@ use syntect::highlighting::{
     FontStyle, HighlightState, Highlighter, RangedHighlightIterator, Theme as SynTheme, ThemeSet,
 };
 use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthChar;
 
 use crate::Msg;
 use crate::image_view::ImageView;
+use crate::tabs::{Piece, TabHit, TabLabel, TabStrip};
 use crate::theme::Theme;
 
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
@@ -1640,7 +1641,10 @@ pub struct Editors {
     close_armed: bool,
     dragging: bool,
     syntect: &'static str,
-    hits: Vec<(usize, u16, u16)>,
+    hits: Vec<(TabHit, u16, u16)>,
+    strip: TabStrip,
+    strip_area: Rect,
+    tab_drag: Option<usize>,
 }
 
 impl Editors {
@@ -1652,6 +1656,9 @@ impl Editors {
             dragging: false,
             syntect,
             hits: Vec::new(),
+            strip: TabStrip::default(),
+            strip_area: Rect::default(),
+            tab_drag: None,
         }
     }
 
@@ -1719,7 +1726,7 @@ impl Editors {
         let modified = self.items.get(self.active).is_some_and(Tab::modified);
         if modified && !self.close_armed {
             self.close_armed = true;
-            return Some("Cambios sin guardar: Ctrl+W otra vez para cerrar");
+            return Some("Cambios sin guardar: Ctrl+W o × otra vez para cerrar");
         }
         if self.active < self.items.len() {
             self.items.remove(self.active);
@@ -1739,15 +1746,68 @@ impl Editors {
         Ok(editor.name().to_string())
     }
 
-    pub fn tab_at(&self, x: u16) -> Option<usize> {
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
+    pub fn tab_hit(&self, x: u16) -> Option<TabHit> {
         self.hits
             .iter()
             .find(|(_, a, b)| x >= *a && x < *b)
-            .map(|(i, _, _)| *i)
+            .map(|(hit, _, _)| *hit)
+    }
+
+    fn visible_tabs(&self) -> impl Iterator<Item = usize> + '_ {
+        self.hits.iter().filter_map(|(hit, _, _)| match hit {
+            TabHit::Tab(i) => Some(*i),
+            _ => None,
+        })
+    }
+
+    pub fn reveal_hidden(&mut self, hit: TabHit) {
+        let target = match hit {
+            TabHit::Prev => self.visible_tabs().min().and_then(|i| i.checked_sub(1)),
+            TabHit::Next => self.visible_tabs().max().map(|i| i + 1),
+            _ => None,
+        };
+        if let Some(i) = target {
+            self.activate(i);
+            self.refresh_hits();
+        }
+    }
+
+    pub fn start_tab_drag(&mut self, index: usize) {
+        self.tab_drag = Some(index);
+    }
+
+    pub fn tab_dragging(&self) -> bool {
+        self.tab_drag.is_some()
+    }
+
+    pub fn drag_tab_to(&mut self, x: u16) {
+        let Some(from) = self.tab_drag else {
+            return;
+        };
+        let to = match self.tab_hit(x) {
+            Some(TabHit::Tab(i) | TabHit::Close(i)) => i,
+            Some(TabHit::Prev) => from.saturating_sub(1),
+            Some(TabHit::Next) => (from + 1).min(self.items.len().saturating_sub(1)),
+            None => return,
+        };
+        if to != from {
+            self.active = TabStrip::reorder(&mut self.items, self.active, from, to);
+            self.tab_drag = Some(to);
+            self.refresh_hits();
+        }
+    }
+
+    pub fn drop_tab(&mut self) {
+        self.tab_drag = None;
     }
 
     pub fn mouse_down(&mut self, col: u16, row: u16) {
         self.dragging = true;
+        self.tab_drag = None;
         if let Some(e) = self.active_mut() {
             e.mouse_down(col, row);
         }
@@ -1785,38 +1845,51 @@ impl Editors {
         }
     }
 
-    pub fn render_tabs(&mut self, area: Rect, buf: &mut Buffer, theme: &Theme) {
-        self.hits.clear();
-        let labels: Vec<String> = self
+    fn plan_tabs(&mut self) -> Vec<Piece> {
+        let labels: Vec<TabLabel> = self
             .items
             .iter()
-            .map(|e| format!(" {}{} ", e.name(), if e.modified() { " ●" } else { "" }))
+            .map(|e| TabLabel {
+                name: e.name().to_string(),
+                modified: e.modified(),
+            })
             .collect();
-        let widths: Vec<usize> = labels.iter().map(|l| l.width()).collect();
-        let mut start = 0;
-        while start < self.active
-            && widths[start..=self.active].iter().sum::<usize>() > area.width as usize
-        {
-            start += 1;
-        }
-        let mut x = area.x;
-        for i in start..labels.len() {
-            if x >= area.right() {
-                break;
-            }
-            let style = if i == self.active {
-                Style::default()
-                    .fg(theme.main)
-                    .bg(theme.tab_active)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.dim)
+        let pieces = self.strip.plan(&labels, self.active, self.strip_area.width);
+        let area = self.strip_area;
+        self.hits = pieces
+            .iter()
+            .map(|p| {
+                let start = area.x + p.x;
+                (p.hit, start, (start + p.width()).min(area.right()))
+            })
+            .collect();
+        pieces
+    }
+
+    fn refresh_hits(&mut self) {
+        self.plan_tabs();
+    }
+
+    pub fn render_tabs(&mut self, area: Rect, buf: &mut Buffer, theme: &Theme) {
+        self.strip_area = area;
+        let pieces = self.plan_tabs();
+        let active = Style::default()
+            .fg(theme.main)
+            .bg(theme.tab_active)
+            .add_modifier(Modifier::BOLD);
+        for piece in pieces {
+            let style = match piece.hit {
+                TabHit::Tab(i) | TabHit::Close(i) if i == self.active => active,
+                TabHit::Tab(_) | TabHit::Close(_) => Style::default().fg(theme.dim),
+                TabHit::Prev | TabHit::Next => {
+                    Style::default().fg(theme.main).add_modifier(Modifier::BOLD)
+                }
             };
-            let room = (area.right() - x) as usize;
-            buf.set_stringn(x, area.y, &labels[i], room, style);
-            let end = x + (widths[i].min(room)) as u16;
-            self.hits.push((i, x, end));
-            x = end;
+            let x = area.x + piece.x;
+            if x < area.right() {
+                let room = usize::from(area.right() - x);
+                buf.set_stringn(x, area.y, &piece.text, room, style);
+            }
         }
     }
 }
@@ -2029,5 +2102,72 @@ mod visual_tests {
         let nested = text("a\n    b\n        c\n        d\n    e");
         assert_eq!(active_guide(&nested, 2, 4), Some((4, 2, 3)));
         assert_eq!(active_guide(&nested, 4, 4), Some((0, 1, 4)));
+    }
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::*;
+
+    fn editors_with(tag: &str, names: &[&str]) -> (Editors, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("tcode-tabs-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut editors = Editors::new("base16-ocean.dark");
+        for name in names {
+            let path = dir.join(name);
+            std::fs::write(&path, "x\n").unwrap();
+            editors.open(&path).unwrap();
+        }
+        (editors, dir)
+    }
+
+    fn draw(editors: &mut Editors, width: u16) {
+        let area = Rect::new(2, 0, width, 1);
+        let mut buf = Buffer::empty(Rect::new(0, 0, width + 4, 1));
+        editors.render_tabs(area, &mut buf, &Theme::by_name("original"));
+    }
+
+    fn x_of(editors: &Editors, wanted: TabHit) -> u16 {
+        editors
+            .hits
+            .iter()
+            .find(|(hit, _, _)| *hit == wanted)
+            .map(|(_, a, _)| *a)
+            .unwrap()
+    }
+
+    fn names(editors: &Editors) -> Vec<String> {
+        editors.items.iter().map(|t| t.name().to_string()).collect()
+    }
+
+    #[test]
+    fn dragging_a_tab_reorders_and_keeps_it_active() {
+        let (mut editors, dir) = editors_with("drag", &["a.txt", "b.txt", "c.txt"]);
+        draw(&mut editors, 60);
+        editors.activate(0);
+        editors.start_tab_drag(0);
+        editors.drag_tab_to(x_of(&editors, TabHit::Tab(2)));
+        editors.drop_tab();
+        assert_eq!(names(&editors), ["b.txt", "c.txt", "a.txt"]);
+        assert_eq!(editors.active_index(), 2);
+        assert!(!editors.tab_dragging());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn close_target_and_markers_are_tappable() {
+        let (mut editors, dir) =
+            editors_with("close", &["uno.txt", "dos.txt", "tres.txt", "cuatro.txt"]);
+        draw(&mut editors, 24);
+        assert_eq!(editors.active_index(), 3);
+        let prev = x_of(&editors, TabHit::Prev);
+        assert_eq!(editors.tab_hit(prev), Some(TabHit::Prev));
+        editors.reveal_hidden(TabHit::Prev);
+        assert!(editors.active_index() < 3);
+        draw(&mut editors, 24);
+        let active = editors.active_index();
+        let close = x_of(&editors, TabHit::Close(active));
+        assert_eq!(editors.tab_hit(close + 1), Some(TabHit::Close(active)));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
